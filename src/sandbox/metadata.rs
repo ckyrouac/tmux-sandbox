@@ -1,0 +1,88 @@
+use std::fs;
+use std::path::PathBuf;
+
+use anyhow::bail;
+
+use crate::config;
+
+pub fn sandbox_dir(name: &str) -> PathBuf {
+    config::sandboxes_dir().join(name)
+}
+
+pub fn read_type(name: &str) -> String {
+    let type_file = sandbox_dir(name).join("type");
+    fs::read_to_string(&type_file)
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|_| "claude".to_string())
+}
+
+pub fn write_type(name: &str, sandbox_type: &str) -> anyhow::Result<()> {
+    let dir = sandbox_dir(name);
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join("type"), sandbox_type)?;
+    Ok(())
+}
+
+pub fn read_projects(name: &str) -> Vec<String> {
+    let projects_file = sandbox_dir(name).join("projects");
+    fs::read_to_string(&projects_file)
+        .map(|s| {
+            s.lines()
+                .filter(|l| !l.is_empty())
+                .map(|l| l.to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn write_projects(name: &str, projects: &[String]) -> anyhow::Result<()> {
+    let dir = sandbox_dir(name);
+    fs::create_dir_all(&dir)?;
+    let content = projects.join("\n");
+    fs::write(dir.join("projects"), format!("{}\n", content))?;
+    Ok(())
+}
+
+pub fn append_projects(name: &str, new_projects: &[String]) -> anyhow::Result<()> {
+    let projects_file = sandbox_dir(name).join("projects");
+    let mut content = fs::read_to_string(&projects_file).unwrap_or_default();
+    for p in new_projects {
+        if !content.ends_with('\n') && !content.is_empty() {
+            content.push('\n');
+        }
+        content.push_str(p);
+        content.push('\n');
+    }
+    fs::write(&projects_file, content)?;
+    Ok(())
+}
+
+pub fn read_pid(name: &str) -> Option<u32> {
+    let pid_file = sandbox_dir(name).join("pid");
+    fs::read_to_string(&pid_file)
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+}
+
+pub fn write_pid(name: &str, pid: u32) -> anyhow::Result<()> {
+    let dir = sandbox_dir(name);
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join("pid"), pid.to_string())?;
+    Ok(())
+}
+
+pub fn remove_sandbox_dir(name: &str) -> anyhow::Result<()> {
+    let dir = sandbox_dir(name);
+    if dir.is_dir() {
+        fs::remove_dir_all(&dir)?;
+    }
+    Ok(())
+}
+
+pub fn primary_project(name: &str) -> anyhow::Result<String> {
+    let projects = read_projects(name);
+    if projects.is_empty() {
+        bail!("no projects found in sandbox '{}'", name);
+    }
+    Ok(projects[0].clone())
+}

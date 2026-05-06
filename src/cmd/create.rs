@@ -1,0 +1,319 @@
+use std::env;
+use std::io::{self, BufRead, Write};
+
+use anyhow::bail;
+
+use crate::config;
+use crate::name::{tmux_session, validate_name};
+use crate::sandbox::{
+    claude_config, credentials, metadata, openshell, projects, session_state, ssh, tmux,
+};
+
+pub fn cmd_create(args: &[String]) -> anyhow::Result<()> {
+    let mut name = String::new();
+    let mut initial_prompt = String::new();
+    let mut cli_projects: Vec<String> = Vec::new();
+
+    // Parse arguments: [name] [--prompt TEXT] [-- PROJECT ...]
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--prompt" => {
+                if i + 1 < args.len() {
+                    initial_prompt = args[i + 1].clone();
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            "--" => {
+                cli_projects = args[i + 1..].to_vec();
+                break;
+            }
+            _ => {
+                if name.is_empty() {
+                    name = args[i].clone();
+                }
+                i += 1;
+            }
+        }
+    }
+
+    // Auto-detect sandbox name from PWD
+    let pwd = env::current_dir().unwrap_or_default();
+    let projects_dir = config::projects_dir();
+    let mut default_name = String::new();
+
+    if let Ok(stripped) = pwd.strip_prefix(&projects_dir) {
+        if let Some(first_component) = stripped.components().next() {
+            default_name = first_component.as_os_str().to_string_lossy().to_string();
+        }
+    }
+
+    // Prompt for sandbox name if not provided
+    if name.is_empty() {
+        if default_name.is_empty() {
+            print!("Sandbox name: ");
+        } else {
+            print!("Sandbox name: ");
+        }
+        io::stdout().flush()?;
+        let stdin = io::stdin();
+        let mut line = String::new();
+        stdin.lock().read_line(&mut line)?;
+        name = line.trim().to_string();
+        if name.is_empty() {
+            name = default_name;
+        }
+    }
+
+    validate_name(&name)?;
+
+    let sandbox_dir = metadata::sandbox_dir(&name);
+    if sandbox_dir.is_dir() {
+        // Check if existing sandbox is the right type
+        let existing_type = metadata::read_type(&name);
+        if existing_type != "openshell" {
+            bail!(
+                "sandbox '{}' already exists as type '{}' — delete it first or choose a different name",
+                name,
+                existing_type
+            );
+        }
+        return cmd_resume(&name);
+    }
+
+    // Select projects: CLI args > env var > saved session > interactive fzf
+    let selected: Vec<String>;
+
+    if !cli_projects.is_empty() {
+        selected = cli_projects.clone();
+    } else if let Ok(env_projects) = env::var("SANDBOX_SELECTED_PROJECTS") {
+        if !env_projects.is_empty() {
+            selected = env_projects
+                .lines()
+                .filter(|l| !l.is_empty())
+                .map(|l| l.to_string())
+                .collect();
+        } else {
+            selected = Vec::new();
+        }
+    } else {
+        let state_dir = config::session_state_dir().join(&name);
+        let saved_projects_file = state_dir.join("saved-projects");
+
+        if saved_projects_file.is_file() {
+            // Restore project list from previous session
+            println!("Restoring project list from previous session...");
+            let content = std::fs::read_to_string(&saved_projects_file)?;
+            selected = content
+                .lines()
+                .filter(|l| !l.is_empty())
+                .map(|l| l.to_string())
+                .collect();
+        } else {
+            // Enumerate git projects
+            let mut git_projects = projects::discover_git_projects();
+            if git_projects.is_empty() {
+                bail!("no git projects found in {}", projects_dir.display());
+            }
+
+            // Sort current project to top
+            let mut current_project = String::new();
+            if let Ok(stripped) = pwd.strip_prefix(&projects_dir) {
+                if let Some(first_component) = stripped.components().next() {
+                    current_project =
+                        first_component.as_os_str().to_string_lossy().to_string();
+                }
+            }
+
+            let preselect = if !current_project.is_empty() {
+                // Move current project to front
+                git_projects.retain(|p| p != &current_project);
+                git_projects.insert(0, current_project.clone());
+                true
+            } else {
+                false
+            };
+
+            let mut fzf_selected = projects::fzf_select(
+                &git_projects,
+                "Select projects (TAB to toggle, ENTER to confirm)",
+                preselect,
+            );
+
+            // Ensure current project is always included
+            if !current_project.is_empty()
+                && !fzf_selected.contains(&current_project)
+            {
+                fzf_selected.insert(0, current_project);
+            }
+
+            selected = fzf_selected;
+        }
+    };
+
+    if selected.is_empty() {
+        println!("No projects selected.");
+        std::process::exit(0);
+    }
+
+    println!("Selected projects:");
+    for p in &selected {
+        println!("  - {}", p);
+    }
+
+    // Create metadata directory
+    metadata::write_type(&name, "openshell")?;
+    metadata::write_projects(&name, &selected)?;
+
+    let primary_project = selected[0].clone();
+
+    // Create OpenShell sandbox
+    println!(
+        "Creating OpenShell sandbox '{}' (image: {})...",
+        name,
+        config::SANDBOX_IMAGE
+    );
+    println!("Pulling image and starting sandbox...");
+
+    let pid = openshell::create(&name)?;
+    metadata::write_pid(&name, pid)?;
+
+    // Wait for sandbox to become ready
+    let max_retries: u64 = env::var("OPENSHELL_CREATE_TIMEOUT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(300);
+
+    let mut retries = 0u64;
+    while !ssh::is_reachable(&name) {
+        retries += 1;
+        if retries > max_retries {
+            metadata::remove_sandbox_dir(&name)?;
+            bail!(
+                "timed out waiting for OpenShell sandbox '{}' to start",
+                name
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+
+    // Upload each selected project
+    let mut upload_success = 0;
+    for project in &selected {
+        if projects::upload_project(&name, project) {
+            upload_success += 1;
+        }
+    }
+
+    if upload_success == 0 {
+        openshell::delete(&name);
+        metadata::remove_sandbox_dir(&name)?;
+        bail!("all project uploads failed");
+    }
+
+    // Upload API credentials, env vars, and Claude Code config
+    credentials::upload_credentials(&name);
+    claude_config::upload_claude_config(&name, true);
+
+    // Restore saved session state
+    session_state::restore_session_state(&name);
+
+    // Build claude command
+    let session = tmux_session(&name);
+    let connect_cmd = ssh::ssh_cmd_string(&name);
+
+    let prompt = if !initial_prompt.is_empty() {
+        initial_prompt
+    } else {
+        env::var("SANDBOX_INITIAL_PROMPT").unwrap_or_default()
+    };
+
+    let claude_cmd = if !prompt.is_empty() {
+        // Shell-escape the prompt
+        let escaped = shell_escape(&prompt);
+        format!("claude --dangerously-skip-permissions {}", escaped)
+    } else {
+        let state_dir = config::session_state_dir().join(&name);
+        if state_dir.join("projects").is_dir() {
+            "claude --continue --dangerously-skip-permissions".to_string()
+        } else {
+            "claude --dangerously-skip-permissions".to_string()
+        }
+    };
+
+    // Create tmux session with 3-pane layout
+    tmux::setup_sandbox_layout(&session, &name, &primary_project, &connect_cmd, &claude_cmd);
+
+    println!();
+    println!("Sandbox '{}' created.", name);
+    println!("  Type:     openshell");
+    println!("  Session:  {}", session);
+
+    // Attach or switch (skip when running non-interactively)
+    if cli_projects.is_empty() && env::var("SANDBOX_NO_SWITCH").unwrap_or_default() != "1" {
+        tmux::switch_or_attach(&session);
+    }
+
+    Ok(())
+}
+
+pub fn cmd_resume(name: &str) -> anyhow::Result<()> {
+    validate_name(name)?;
+
+    let sandbox_dir = metadata::sandbox_dir(name);
+    if !sandbox_dir.is_dir() {
+        bail!("sandbox '{}' does not exist", name);
+    }
+
+    let session = tmux_session(name);
+
+    // Verify sandbox still exists in OpenShell
+    if !openshell::get(name) {
+        bail!(
+            "OpenShell sandbox '{}' not found — use 'tmux-sandbox delete {}' and recreate",
+            name,
+            name
+        );
+    }
+
+    // If tmux session already exists, just switch to it
+    if tmux::has_session(&session) {
+        println!("Switching to sandbox '{}'.", name);
+        tmux::switch_or_attach(&session);
+        return Ok(());
+    }
+
+    // Determine primary project
+    let primary_project = metadata::primary_project(name)?;
+
+    // Re-upload credentials and Claude config (may have changed since create)
+    credentials::upload_credentials(name);
+    claude_config::upload_claude_config(name, false);
+
+    // Create tmux session with 3-pane layout
+    let connect_cmd = ssh::ssh_cmd_string(name);
+    let claude_cmd = "claude --continue --dangerously-skip-permissions".to_string();
+
+    tmux::setup_sandbox_layout(&session, name, &primary_project, &connect_cmd, &claude_cmd);
+
+    println!();
+    println!("Sandbox '{}' resumed.", name);
+    println!("  Type:     openshell");
+    println!("  Session:  {}", session);
+
+    // Attach or switch
+    tmux::switch_or_attach(&session);
+
+    Ok(())
+}
+
+/// Shell-escape a string (bash printf %q equivalent).
+fn shell_escape(s: &str) -> String {
+    // Use single quotes, escaping any embedded single quotes
+    if s.is_empty() {
+        return "''".to_string();
+    }
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
