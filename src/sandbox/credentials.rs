@@ -2,10 +2,10 @@ use std::fs;
 use std::io::Write;
 
 use crate::config;
-use crate::sandbox::{openshell, ssh};
+use super::provider::SandboxProvider;
 
 /// Upload API credentials and env vars into the sandbox.
-pub fn upload_credentials(name: &str) {
+pub fn upload_credentials(provider: &dyn SandboxProvider, name: &str) {
     let home = config::home_dir();
 
     // Source local.rc for Vertex/API environment variables
@@ -67,11 +67,11 @@ pub fn upload_credentials(name: &str) {
     drop(f);
 
     // Upload env file
-    openshell::upload_silent(name, &env_file.to_string_lossy(), config::SANDBOX_MOUNT);
+    provider.upload_silent(name, &env_file.to_string_lossy(), config::SANDBOX_MOUNT);
 
     // Ensure every new shell sources the env file
     let sandbox_env = config::SANDBOX_ENV_FILE;
-    ssh::run_silent(
+    provider.run_cmd_silent(
         name,
         &format!(
             "grep -q 'sandbox-env' ~/.bashrc 2>/dev/null || echo 'test -f {} && . {}' >> ~/.bashrc",

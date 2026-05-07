@@ -4,7 +4,7 @@ use anyhow::bail;
 
 use crate::config;
 use crate::name::{tmux_session, validate_name};
-use crate::sandbox::{metadata, openshell, session_state, tmux};
+use crate::sandbox::{metadata, provider, session_state, tmux};
 
 pub fn cmd_delete(args: &[String]) -> anyhow::Result<()> {
     let mut name = String::new();
@@ -31,13 +31,16 @@ pub fn cmd_delete(args: &[String]) -> anyhow::Result<()> {
         bail!("sandbox '{}' does not exist", name);
     }
 
+    let sandbox_type = metadata::read_type(&name);
+    let prov = provider::create_provider(&sandbox_type)?;
+
     let session = tmux_session(&name);
 
     // Kill tmux session
     tmux::kill_session(&session);
 
     // Save session state while sandbox is still running
-    session_state::save_session_state(&name);
+    session_state::save_session_state(&*prov, &name);
 
     // Kill the backgrounded host process
     if let Some(pid) = metadata::read_pid(&name) {
@@ -54,8 +57,8 @@ pub fn cmd_delete(args: &[String]) -> anyhow::Result<()> {
         }
     }
 
-    // Delete OpenShell sandbox
-    openshell::delete(&name);
+    // Delete sandbox via provider
+    prov.delete(&name);
 
     // Remove git remotes from host projects
     let projects = metadata::read_projects(&name);

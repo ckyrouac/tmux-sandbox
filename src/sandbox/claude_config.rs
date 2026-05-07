@@ -1,12 +1,12 @@
 use std::fs;
 
 use crate::config;
-use crate::sandbox::{openshell, ssh};
+use super::provider::SandboxProvider;
 
 /// Upload Claude Code configuration files into the sandbox.
 ///
 /// If `include_main_config` is true, also upload .claude.json.
-pub fn upload_claude_config(name: &str, include_main_config: bool) {
+pub fn upload_claude_config(provider: &dyn SandboxProvider, name: &str, include_main_config: bool) {
     let home = config::home_dir();
 
     let tmpdir = match tempfile::tempdir() {
@@ -20,7 +20,7 @@ pub fn upload_claude_config(name: &str, include_main_config: bool) {
         if claude_json.is_file() {
             let tmp_cj = tmpdir.path().join(".claude.json");
             if fs::copy(&claude_json, &tmp_cj).is_ok() {
-                openshell::upload_silent(
+                provider.upload_silent(
                     name,
                     &tmp_cj.to_string_lossy(),
                     config::SANDBOX_MOUNT,
@@ -43,14 +43,14 @@ pub fn upload_claude_config(name: &str, include_main_config: bool) {
         }
     }
 
-    openshell::upload_silent(
+    provider.upload_silent(
         name,
         &tmp_claude_dir.to_string_lossy(),
         config::SANDBOX_MOUNT,
     );
 
     // Ensure skipDangerousModePermissionPrompt is set
-    ssh::run_silent(
+    provider.run_cmd_silent(
         name,
         r#"mkdir -p ~/.claude && f=~/.claude/settings.json && if [ -f "$f" ]; then tmp=$(mktemp) && jq ". + {\"skipDangerousModePermissionPrompt\": true}" "$f" > "$tmp" && mv "$tmp" "$f"; else echo "{\"skipDangerousModePermissionPrompt\": true}" > "$f"; fi"#,
     );

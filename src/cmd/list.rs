@@ -2,7 +2,7 @@ use std::fs;
 
 use crate::config;
 use crate::name::tmux_session;
-use crate::sandbox::{metadata, openshell, tmux};
+use crate::sandbox::{metadata, provider, tmux};
 
 pub fn cmd_list() -> anyhow::Result<()> {
     let sandboxes_dir = config::sandboxes_dir();
@@ -21,45 +21,7 @@ pub fn cmd_list() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    // Check if any openshell-type sandboxes exist
-    let mut has_openshell = false;
-    for entry in &entries {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let name = match path.file_name() {
-            Some(n) => n.to_string_lossy().to_string(),
-            None => continue,
-        };
-        // Skip hidden dirs like .claude-sessions
-        if name.starts_with('.') {
-            continue;
-        }
-        let sandbox_type = metadata::read_type(&name);
-        if sandbox_type == "openshell" {
-            has_openshell = true;
-            break;
-        }
-    }
-
-    if !has_openshell {
-        println!("No sandboxes found.");
-        return Ok(());
-    }
-
-    // Get OpenShell sandbox statuses
-    let openshell_status = openshell::list();
-
-    println!(
-        "{:<20} {:<15} {:<12} {}",
-        "NAME", "OPENSHELL", "TMUX", "PROJECTS"
-    );
-    println!(
-        "{:<20} {:<15} {:<12} {}",
-        "----", "---------", "----", "--------"
-    );
-
+    // Collect sandbox names, skipping hidden dirs
     let mut names: Vec<String> = Vec::new();
     for entry in &entries {
         let path = entry.path();
@@ -75,23 +37,41 @@ pub fn cmd_list() -> anyhow::Result<()> {
     }
     names.sort();
 
+    if names.is_empty() {
+        println!("No sandboxes found.");
+        return Ok(());
+    }
+
+    // Check if any sandboxes have a known provider type
+    let has_valid = names
+        .iter()
+        .any(|name| provider::create_provider(&metadata::read_type(name)).is_ok());
+
+    if !has_valid {
+        println!("No sandboxes found.");
+        return Ok(());
+    }
+
+    println!(
+        "{:<20} {:<15} {:<12} {}",
+        "NAME", "PROVIDER", "TMUX", "PROJECTS"
+    );
+    println!(
+        "{:<20} {:<15} {:<12} {}",
+        "----", "--------", "----", "--------"
+    );
+
     for name in &names {
         let sandbox_type = metadata::read_type(name);
-        if sandbox_type != "openshell" {
-            continue;
-        }
+        let prov = match provider::create_provider(&sandbox_type) {
+            Ok(p) => p,
+            Err(_) => continue,
+        };
 
         let session = tmux_session(name);
 
-        // OpenShell status
-        let os_status = if !openshell_status.is_empty() && openshell_status.contains(name.as_str())
-        {
-            "running"
-        } else if openshell::get(name) {
-            "exists"
-        } else {
-            "absent"
-        };
+        // Provider status
+        let prov_status = prov.status(name);
 
         // Tmux status
         let tmux_status = if tmux::has_session(&session) {
@@ -106,7 +86,7 @@ pub fn cmd_list() -> anyhow::Result<()> {
 
         println!(
             "{:<20} {:<15} {:<12} {}",
-            name, os_status, tmux_status, projects_str
+            name, prov_status, tmux_status, projects_str
         );
     }
 

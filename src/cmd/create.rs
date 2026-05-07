@@ -6,7 +6,7 @@ use anyhow::bail;
 use crate::config;
 use crate::name::{tmux_session, validate_name};
 use crate::sandbox::{
-    claude_config, credentials, metadata, openshell, projects, session_state, ssh, tmux,
+    claude_config, credentials, metadata, projects, provider, session_state, tmux,
 };
 
 pub fn cmd_create(args: &[String]) -> anyhow::Result<()> {
@@ -71,11 +71,11 @@ pub fn cmd_create(args: &[String]) -> anyhow::Result<()> {
 
     let sandbox_dir = metadata::sandbox_dir(&name);
     if sandbox_dir.is_dir() {
-        // Check if existing sandbox is the right type
+        // Check if existing sandbox is a known provider type
         let existing_type = metadata::read_type(&name);
-        if existing_type != "openshell" {
+        if provider::create_provider(&existing_type).is_err() {
             bail!(
-                "sandbox '{}' already exists as type '{}' — delete it first or choose a different name",
+                "sandbox '{}' has unknown type '{}' — delete it first or choose a different name",
                 name,
                 existing_type
             );
@@ -163,21 +163,23 @@ pub fn cmd_create(args: &[String]) -> anyhow::Result<()> {
         println!("  - {}", p);
     }
 
+    // Create provider
+    let provider = provider::create_provider("openshell")?;
+
     // Create metadata directory
-    metadata::write_type(&name, "openshell")?;
+    metadata::write_type(&name, provider.provider_type())?;
     metadata::write_projects(&name, &selected)?;
 
     let primary_project = selected[0].clone();
 
-    // Create OpenShell sandbox
+    // Create sandbox
     println!(
-        "Creating OpenShell sandbox '{}' (image: {})...",
+        "Creating {} sandbox '{}'...",
+        provider.provider_type(),
         name,
-        config::SANDBOX_IMAGE
     );
-    println!("Pulling image and starting sandbox...");
 
-    let pid = openshell::create(&name)?;
+    let pid = provider.create(&name)?;
     metadata::write_pid(&name, pid)?;
 
     // Wait for sandbox to become ready
@@ -187,12 +189,12 @@ pub fn cmd_create(args: &[String]) -> anyhow::Result<()> {
         .unwrap_or(300);
 
     let mut retries = 0u64;
-    while !ssh::is_reachable(&name) {
+    while !provider.is_reachable(&name) {
         retries += 1;
         if retries > max_retries {
             metadata::remove_sandbox_dir(&name)?;
             bail!(
-                "timed out waiting for OpenShell sandbox '{}' to start",
+                "timed out waiting for sandbox '{}' to start",
                 name
             );
         }
@@ -202,27 +204,27 @@ pub fn cmd_create(args: &[String]) -> anyhow::Result<()> {
     // Upload each selected project
     let mut upload_success = 0;
     for project in &selected {
-        if projects::upload_project(&name, project) {
+        if projects::upload_project(&*provider, &name, project) {
             upload_success += 1;
         }
     }
 
     if upload_success == 0 {
-        openshell::delete(&name);
+        provider.delete(&name);
         metadata::remove_sandbox_dir(&name)?;
         bail!("all project uploads failed");
     }
 
     // Upload API credentials, env vars, and Claude Code config
-    credentials::upload_credentials(&name);
-    claude_config::upload_claude_config(&name, true);
+    credentials::upload_credentials(&*provider, &name);
+    claude_config::upload_claude_config(&*provider, &name, true);
 
     // Restore saved session state
-    session_state::restore_session_state(&name);
+    session_state::restore_session_state(&*provider, &name);
 
     // Build claude command
     let session = tmux_session(&name);
-    let connect_cmd = ssh::ssh_cmd_string(&name);
+    let connect_cmd = provider.shell_cmd(&name);
 
     let prompt = if !initial_prompt.is_empty() {
         initial_prompt
@@ -248,7 +250,7 @@ pub fn cmd_create(args: &[String]) -> anyhow::Result<()> {
 
     println!();
     println!("Sandbox '{}' created.", name);
-    println!("  Type:     openshell");
+    println!("  Type:     {}", provider.provider_type());
     println!("  Session:  {}", session);
 
     // Attach or switch (skip when running non-interactively)
@@ -267,13 +269,17 @@ pub fn cmd_resume(name: &str) -> anyhow::Result<()> {
         bail!("sandbox '{}' does not exist", name);
     }
 
+    let sandbox_type = metadata::read_type(name);
+    let provider = provider::create_provider(&sandbox_type)?;
+
     let session = tmux_session(name);
 
-    // Verify sandbox still exists in OpenShell
-    if !openshell::get(name) {
+    // Verify sandbox still exists
+    if !provider.exists(name) {
         bail!(
-            "OpenShell sandbox '{}' not found — use 'tmux-sandbox delete {}' and recreate",
+            "sandbox '{}' not found in provider '{}' — use 'tmux-sandbox delete {}' and recreate",
             name,
+            sandbox_type,
             name
         );
     }
@@ -289,18 +295,18 @@ pub fn cmd_resume(name: &str) -> anyhow::Result<()> {
     let primary_project = metadata::primary_project(name)?;
 
     // Re-upload credentials and Claude config (may have changed since create)
-    credentials::upload_credentials(name);
-    claude_config::upload_claude_config(name, false);
+    credentials::upload_credentials(&*provider, name);
+    claude_config::upload_claude_config(&*provider, name, false);
 
     // Create tmux session with 3-pane layout
-    let connect_cmd = ssh::ssh_cmd_string(name);
+    let connect_cmd = provider.shell_cmd(name);
     let claude_cmd = "claude --continue --dangerously-skip-permissions".to_string();
 
     tmux::setup_sandbox_layout(&session, name, &primary_project, &connect_cmd, &claude_cmd);
 
     println!();
     println!("Sandbox '{}' resumed.", name);
-    println!("  Type:     openshell");
+    println!("  Type:     {}", provider.provider_type());
     println!("  Session:  {}", session);
 
     // Attach or switch

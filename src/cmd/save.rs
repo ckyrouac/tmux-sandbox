@@ -1,7 +1,7 @@
 use anyhow::bail;
 
 use crate::name::validate_name;
-use crate::sandbox::{metadata, session_state};
+use crate::sandbox::{metadata, provider, session_state};
 
 pub fn cmd_save(args: &[String]) -> anyhow::Result<()> {
     let name = args.first().map(|s| s.as_str()).unwrap_or("");
@@ -15,7 +15,10 @@ pub fn cmd_save(args: &[String]) -> anyhow::Result<()> {
         bail!("sandbox '{}' does not exist", name);
     }
 
-    session_state::save_session_state(name);
+    let sandbox_type = metadata::read_type(name);
+    let prov = provider::create_provider(&sandbox_type)?;
+
+    session_state::save_session_state(&*prov, name);
 
     Ok(())
 }

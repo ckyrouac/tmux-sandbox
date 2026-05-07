@@ -1,14 +1,15 @@
 use std::fs;
 
 use crate::config;
-use crate::sandbox::{metadata, openshell, ssh};
+use super::metadata;
+use super::provider::SandboxProvider;
 
 /// Save Claude Code session state from a running sandbox.
-pub fn save_session_state(name: &str) {
+pub fn save_session_state(provider: &dyn SandboxProvider, name: &str) {
     let state_dir = config::session_state_dir().join(name);
 
     // Check sandbox is reachable
-    if !ssh::is_reachable(name) {
+    if !provider.is_reachable(name) {
         eprintln!(
             "Warning: sandbox '{}' not reachable, skipping session save",
             name
@@ -17,7 +18,7 @@ pub fn save_session_state(name: &str) {
     }
 
     // Check that ~/.claude/projects exists
-    if !ssh::test_dir(name, "~/.claude/projects") {
+    if !provider.test_dir(name, "~/.claude/projects") {
         println!("No Claude session state found in sandbox '{}'.", name);
         return;
     }
@@ -30,9 +31,9 @@ pub fn save_session_state(name: &str) {
 
     // Download session-critical directories and files
     for subdir in &["projects", "file-history", "todos"] {
-        if ssh::test_dir(name, &format!("~/.claude/{}", subdir)) {
+        if provider.test_dir(name, &format!("~/.claude/{}", subdir)) {
             let dest = state_dir.join(subdir);
-            if !openshell::download(
+            if !provider.download(
                 name,
                 &format!("/sandbox/.claude/{}", subdir),
                 &dest.to_string_lossy(),
@@ -43,7 +44,7 @@ pub fn save_session_state(name: &str) {
     }
 
     // Download .claude.json
-    if !openshell::download(
+    if !provider.download(
         name,
         "/sandbox/.claude.json",
         &state_dir.join(".claude.json").to_string_lossy(),
@@ -62,7 +63,7 @@ pub fn save_session_state(name: &str) {
 }
 
 /// Restore previously saved Claude Code session state into a sandbox.
-pub fn restore_session_state(name: &str) {
+pub fn restore_session_state(provider: &dyn SandboxProvider, name: &str) {
     let state_dir = config::session_state_dir().join(name);
 
     if !state_dir.is_dir() {
@@ -72,13 +73,13 @@ pub fn restore_session_state(name: &str) {
     println!("Restoring Claude session state...");
 
     // Ensure ~/.claude exists in sandbox
-    ssh::run_silent(name, "mkdir -p ~/.claude");
+    provider.run_cmd_silent(name, "mkdir -p ~/.claude");
 
     // Upload session directories
     for subdir in &["projects", "file-history", "todos"] {
         let src = state_dir.join(subdir);
         if src.is_dir() {
-            if !openshell::upload(
+            if !provider.upload(
                 name,
                 &src.to_string_lossy(),
                 &format!("/sandbox/.claude/{}", subdir),
@@ -91,7 +92,7 @@ pub fn restore_session_state(name: &str) {
     // Upload .claude.json
     let claude_json = state_dir.join(".claude.json");
     if claude_json.is_file() {
-        if !openshell::upload(
+        if !provider.upload(
             name,
             &claude_json.to_string_lossy(),
             "/sandbox/.claude.json",

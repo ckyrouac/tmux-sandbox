@@ -2,6 +2,7 @@ use std::process::{Command, Stdio};
 use std::io::Write;
 
 use crate::config;
+use super::provider::SandboxProvider;
 
 /// Discover git projects in ~/projects.
 pub fn discover_git_projects() -> Vec<String> {
@@ -80,14 +81,14 @@ pub fn fzf_select(items: &[String], header: &str, preselect_first: bool) -> Vec<
 
 /// Upload a project (and its .git and .claude dirs) to a sandbox.
 /// Returns true on success.
-pub fn upload_project(name: &str, project: &str) -> bool {
+pub fn upload_project(provider: &dyn SandboxProvider, name: &str, project: &str) -> bool {
     let projects_dir = config::projects_dir();
     let project_root = projects_dir.join(project);
     let project_root_str = project_root.to_string_lossy().to_string();
     let sandbox_dest = format!("{}/{}", config::SANDBOX_MOUNT, project);
 
     println!("Uploading {}...", project);
-    if !super::openshell::upload(name, &project_root_str, &sandbox_dest) {
+    if !provider.upload(name, &project_root_str, &sandbox_dest) {
         eprintln!("Warning: failed to upload {}, skipping", project);
         return false;
     }
@@ -95,7 +96,7 @@ pub fn upload_project(name: &str, project: &str) -> bool {
     // Upload .git directory (excluded by default gitignore filtering)
     let git_dir = project_root.join(".git");
     if git_dir.is_dir() {
-        super::openshell::upload_no_gitignore(
+        provider.upload_no_gitignore(
             name,
             &git_dir.to_string_lossy(),
             &format!("{}/.git", sandbox_dest),
@@ -105,7 +106,7 @@ pub fn upload_project(name: &str, project: &str) -> bool {
     // Upload .claude directory if present
     let claude_dir = project_root.join(".claude");
     if claude_dir.is_dir() {
-        super::openshell::upload_silent(
+        provider.upload_silent(
             name,
             &claude_dir.to_string_lossy(),
             &format!("{}/.claude", sandbox_dest),

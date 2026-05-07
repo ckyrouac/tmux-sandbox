@@ -1,7 +1,7 @@
 use anyhow::bail;
 
 use crate::name::validate_name;
-use crate::sandbox::{metadata, openshell, projects};
+use crate::sandbox::{metadata, projects, provider};
 
 pub fn cmd_add(args: &[String]) -> anyhow::Result<()> {
     let name = args.first().map(|s| s.as_str()).unwrap_or("");
@@ -15,19 +15,13 @@ pub fn cmd_add(args: &[String]) -> anyhow::Result<()> {
         bail!("sandbox '{}' does not exist", name);
     }
 
-    // Verify sandbox type
+    // Create provider from stored type
     let sandbox_type = metadata::read_type(name);
-    if sandbox_type != "openshell" {
-        bail!(
-            "sandbox '{}' is type '{}', not openshell",
-            name,
-            sandbox_type
-        );
-    }
+    let prov = provider::create_provider(&sandbox_type)?;
 
     // Verify sandbox is running
-    if !openshell::get(name) {
-        bail!("OpenShell sandbox '{}' not found — recreate it first", name);
+    if !prov.exists(name) {
+        bail!("sandbox '{}' not found in provider '{}' — recreate it first", name, sandbox_type);
     }
 
     // Read existing projects
@@ -64,7 +58,7 @@ pub fn cmd_add(args: &[String]) -> anyhow::Result<()> {
     // Upload each selected project
     let mut upload_success = 0;
     for project in &selected {
-        if projects::upload_project(name, project) {
+        if projects::upload_project(&*prov, name, project) {
             upload_success += 1;
         }
     }

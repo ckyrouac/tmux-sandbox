@@ -5,7 +5,7 @@ use anyhow::bail;
 
 use crate::config;
 use crate::name::validate_name;
-use crate::sandbox::{metadata, openshell};
+use crate::sandbox::{metadata, provider};
 
 pub fn cmd_pull(args: &[String]) -> anyhow::Result<()> {
     let name = args.first().map(|s| s.as_str()).unwrap_or("");
@@ -25,9 +25,13 @@ pub fn cmd_pull(args: &[String]) -> anyhow::Result<()> {
         return Ok(());
     }
 
+    // Create provider from stored type
+    let sandbox_type = metadata::read_type(name);
+    let prov = provider::create_provider(&sandbox_type)?;
+
     // Verify sandbox exists
-    if !openshell::get(name) {
-        bail!("OpenShell sandbox '{}' not found", name);
+    if !prov.exists(name) {
+        bail!("sandbox '{}' not found in provider '{}'", name, sandbox_type);
     }
 
     // Create temp directory for downloads
@@ -50,7 +54,7 @@ pub fn cmd_pull(args: &[String]) -> anyhow::Result<()> {
         // Download project from sandbox
         println!("Downloading {} from sandbox...", project);
         let download_dest = tmpdir.path().join(project);
-        if !openshell::download(
+        if !prov.download(
             name,
             &format!("{}/{}", config::SANDBOX_MOUNT, project),
             &download_dest.to_string_lossy(),
