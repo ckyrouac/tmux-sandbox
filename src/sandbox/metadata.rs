@@ -115,7 +115,32 @@ pub fn list_sandbox_names() -> Vec<String> {
     names
 }
 
-pub fn remove_sandbox_dir(name: &str) -> anyhow::Result<()> {
+/// List sandbox names that have saved session state.
+/// Used for shell completion of the `purge` subcommand — the sandbox itself
+/// may already be deleted, so we enumerate `.agent-sessions/` directly.
+pub fn list_session_state_names() -> Vec<String> {
+    let state_dir = config::session_state_dir();
+    if !state_dir.is_dir() {
+        return vec![];
+    }
+    let mut names = Vec::new();
+    if let Ok(entries) = fs::read_dir(&state_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            if let Some(n) = path.file_name() {
+                let name = n.to_string_lossy().to_string();
+                if !name.starts_with('.') {
+                    names.push(name);
+                }
+            }
+        }
+    }
+    names.sort();
+    names
+}
     let dir = sandbox_dir(name);
     if dir.is_dir() {
         fs::remove_dir_all(&dir)?;

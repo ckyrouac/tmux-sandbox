@@ -36,6 +36,15 @@ pub fn print_sandbox_names() {
     }
 }
 
+/// Print names that have saved session state (for `purge` completion).
+/// Includes both live sandboxes and already-deleted ones.
+pub fn print_purgeable_names() {
+    let names = crate::sandbox::metadata::list_session_state_names();
+    for name in names {
+        println!("{}", name);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Bash
 // ---------------------------------------------------------------------------
@@ -58,9 +67,17 @@ _tmux_sandbox_complete() {
         return
     fi
 
+    # Complete purgeable names after 'purge'
+    if [[ ${cword} -eq 2 && ${words[1]} == "purge" ]]; then
+        local purgeable
+        purgeable=$(tmux-sandbox --complete-purgeable 2>/dev/null)
+        COMPREPLY=($(compgen -W "${purgeable}" -- "${cur}"))
+        return
+    fi
+
     # First word: complete subcommands
     if [[ ${cword} -eq 1 ]]; then
-        COMPREPLY=($(compgen -W "add pull delete save saveall recreate list completions" -- "${cur}"))
+        COMPREPLY=($(compgen -W "add pull delete purge save saveall recreate list completions" -- "${cur}"))
         return
     fi
 
@@ -83,15 +100,16 @@ const ZSH_SCRIPT: &str = r#"
 #   eval "$(tmux-sandbox completions zsh)"
 
 _tmux_sandbox() {
-    local -a subcommands sandbox_names
+    local -a subcommands sandbox_names purgeable_names
 
     subcommands=(
         'add:Add project(s) to an existing sandbox'
         'pull:Download, review and pull changes'
         'delete:Tear down sandbox and tmux session'
-        'save:Save Claude session state from a running sandbox'
-        'saveall:Save Claude session state for all running sandboxes'
-        'recreate:Delete and recreate, preserving Claude session'
+        'purge:Purge saved session state for a deleted sandbox'
+        'save:Save agent session state from a running sandbox'
+        'saveall:Save agent session state for all running sandboxes'
+        'recreate:Delete and recreate, preserving agent session'
         'list:List existing sandboxes'
         'completions:Print shell completion script'
     )
@@ -105,6 +123,7 @@ _tmux_sandbox() {
     # Words 3+ are subcommand arguments; fetch sandbox names lazily
     local subcmd=$words[2]
     sandbox_names=(${(f)"$(tmux-sandbox --complete-sandboxes 2>/dev/null)"})
+    purgeable_names=(${(f)"$(tmux-sandbox --complete-purgeable 2>/dev/null)"})
 
     case $subcmd in
         add|pull|save|recreate)
@@ -115,6 +134,9 @@ _tmux_sandbox() {
                 3) compadd -a sandbox_names ;;
                 *) compadd -- --purge ;;
             esac
+            ;;
+        purge)
+            (( CURRENT == 3 )) && compadd -a purgeable_names
             ;;
         completions)
             (( CURRENT == 3 )) && compadd bash zsh fish
@@ -139,6 +161,11 @@ function __fish_tmux_sandbox_names
     tmux-sandbox --complete-sandboxes 2>/dev/null
 end
 
+# Helper: emit names with saved session state (for purge)
+function __fish_tmux_sandbox_purgeable
+    tmux-sandbox --complete-purgeable 2>/dev/null
+end
+
 # Subcommands that take a sandbox name as their first argument
 set -l name_cmds add pull delete save recreate
 
@@ -146,13 +173,14 @@ set -l name_cmds add pull delete save recreate
 complete -c tmux-sandbox -f
 
 # Top-level subcommands
-complete -c tmux-sandbox -n '__fish_use_subcommand' -a add        -d 'Add project(s) to an existing sandbox'
-complete -c tmux-sandbox -n '__fish_use_subcommand' -a pull       -d 'Download, review and pull changes'
-complete -c tmux-sandbox -n '__fish_use_subcommand' -a delete     -d 'Tear down sandbox and tmux session'
-complete -c tmux-sandbox -n '__fish_use_subcommand' -a save       -d 'Save Claude session state from a running sandbox'
-complete -c tmux-sandbox -n '__fish_use_subcommand' -a saveall    -d 'Save Claude session state for all running sandboxes'
-complete -c tmux-sandbox -n '__fish_use_subcommand' -a recreate   -d 'Delete and recreate, preserving Claude session'
-complete -c tmux-sandbox -n '__fish_use_subcommand' -a list       -d 'List existing sandboxes'
+complete -c tmux-sandbox -n '__fish_use_subcommand' -a add         -d 'Add project(s) to an existing sandbox'
+complete -c tmux-sandbox -n '__fish_use_subcommand' -a pull        -d 'Download, review and pull changes'
+complete -c tmux-sandbox -n '__fish_use_subcommand' -a delete      -d 'Tear down sandbox and tmux session'
+complete -c tmux-sandbox -n '__fish_use_subcommand' -a purge       -d 'Purge saved session state for a deleted sandbox'
+complete -c tmux-sandbox -n '__fish_use_subcommand' -a save        -d 'Save agent session state from a running sandbox'
+complete -c tmux-sandbox -n '__fish_use_subcommand' -a saveall     -d 'Save agent session state for all running sandboxes'
+complete -c tmux-sandbox -n '__fish_use_subcommand' -a recreate    -d 'Delete and recreate, preserving agent session'
+complete -c tmux-sandbox -n '__fish_use_subcommand' -a list        -d 'List existing sandboxes'
 complete -c tmux-sandbox -n '__fish_use_subcommand' -a completions -d 'Print shell completion script'
 
 # Sandbox-name completions for name-taking subcommands
@@ -161,6 +189,11 @@ for cmd in $name_cmds
         -n "__fish_seen_subcommand_from $cmd" \
         -a '(__fish_tmux_sandbox_names)'
 end
+
+# Purgeable-name completions for purge
+complete -c tmux-sandbox \
+    -n '__fish_seen_subcommand_from purge' \
+    -a '(__fish_tmux_sandbox_purgeable)'
 
 # delete --purge flag
 complete -c tmux-sandbox -n '__fish_seen_subcommand_from delete' \
