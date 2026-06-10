@@ -173,6 +173,10 @@ Use `claude --continue` to resume a previous conversation after a sandbox restar
 "
         .to_string()
     }
+
+    fn instructions_filename(&self) -> &str {
+        "CLAUDE.md"
+    }
 }
 
 /// Shell-escape a string (bash printf %q equivalent).

@@ -53,12 +53,25 @@ pub trait AgentProvider {
     /// was found; agents may use this to continue a previous conversation.
     fn agent_cmd(&self, prompt: &str, has_session_state: bool) -> String;
 
-    /// Return any agent-specific lines to append to the AGENTS.md file.
+    /// Return any agent-specific lines to append to the instructions file.
     ///
     /// The default implementation returns an empty string.  Override to add
     /// agent-specific tips (e.g. useful flags, how to resume a session).
     fn agents_md_extra(&self) -> String {
         String::new()
+    }
+
+    /// The filename this agent reads for root-level instructions.
+    ///
+    /// Agents look for their own conventional filename when walking up the
+    /// directory tree from the working directory:
+    /// - opencode → `AGENTS.md`
+    /// - claude   → `CLAUDE.md`
+    ///
+    /// The file is written at `/sandbox/<filename>` so it is found by the
+    /// agent regardless of which project subdirectory it is working in.
+    fn instructions_filename(&self) -> &str {
+        "AGENTS.md"
     }
 }
 
@@ -74,10 +87,12 @@ pub fn create_agent(agent_type: &str) -> anyhow::Result<Box<dyn AgentProvider>> 
 /// Default agent type used when none is specified.
 pub const DEFAULT_AGENT: &str = "opencode";
 
-/// Generate and upload `AGENTS.md` to `/sandbox/AGENTS.md` inside the sandbox.
+/// Generate and upload the agent instructions file to `/sandbox/<filename>`
+/// inside the sandbox (e.g. `AGENTS.md` for opencode, `CLAUDE.md` for claude).
 ///
-/// This file is automatically read by most coding agents and tells them about
-/// the sandbox environment: where projects live, how to commit, etc.
+/// Agents walk up from their working directory looking for their conventional
+/// instructions filename, so a file at the `/sandbox/` root is found
+/// regardless of which project subdirectory the agent is operating in.
 pub fn write_agents_md(
     sandbox: &dyn crate::sandbox::provider::SandboxProvider,
     sandbox_name: &str,
@@ -85,6 +100,8 @@ pub fn write_agents_md(
     projects: &[String],
 ) {
     use std::fmt::Write as _;
+
+    let filename = agent.instructions_filename();
 
     let mut md = String::new();
     let _ = writeln!(md, "# Sandbox Agent Instructions");
@@ -125,18 +142,18 @@ pub fn write_agents_md(
     let tmpdir = match tempfile::tempdir() {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("Warning: could not create tempdir for AGENTS.md: {}", e);
+            eprintln!("Warning: could not create tempdir for {}: {}", filename, e);
             return;
         }
     };
-    let agents_md_path = tmpdir.path().join("AGENTS.md");
-    if std::fs::write(&agents_md_path, &md).is_err() {
-        eprintln!("Warning: could not write AGENTS.md to temp file");
+    let instructions_path = tmpdir.path().join(filename);
+    if std::fs::write(&instructions_path, &md).is_err() {
+        eprintln!("Warning: could not write {} to temp file", filename);
         return;
     }
     sandbox.upload_silent(
         sandbox_name,
-        &agents_md_path.to_string_lossy(),
+        &instructions_path.to_string_lossy(),
         crate::config::SANDBOX_MOUNT,
     );
 }
