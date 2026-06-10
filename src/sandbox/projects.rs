@@ -85,10 +85,13 @@ pub fn upload_project(provider: &dyn SandboxProvider, name: &str, project: &str)
     let projects_dir = config::projects_dir();
     let project_root = projects_dir.join(project);
     let project_root_str = project_root.to_string_lossy().to_string();
-    let sandbox_dest = format!("{}/{}", config::SANDBOX_MOUNT, project);
+    // openshell upload places the source *inside* the destination (like cp),
+    // so upload to SANDBOX_MOUNT to create SANDBOX_MOUNT/project/.
+    let sandbox_dest = config::SANDBOX_MOUNT;
+    let project_dest = format!("{}/{}", config::SANDBOX_MOUNT, project);
 
     println!("Uploading {}...", project);
-    if !provider.upload(name, &project_root_str, &sandbox_dest) {
+    if !provider.upload(name, &project_root_str, sandbox_dest) {
         eprintln!("Warning: failed to upload {}, skipping", project);
         return false;
     }
@@ -99,7 +102,7 @@ pub fn upload_project(provider: &dyn SandboxProvider, name: &str, project: &str)
         provider.upload_no_gitignore(
             name,
             &git_dir.to_string_lossy(),
-            &format!("{}/.git", sandbox_dest),
+            &project_dest,
         );
     }
 
@@ -109,7 +112,7 @@ pub fn upload_project(provider: &dyn SandboxProvider, name: &str, project: &str)
         provider.upload_silent(
             name,
             &claude_dir.to_string_lossy(),
-            &format!("{}/.claude", sandbox_dest),
+            &project_dest,
         );
         println!("Uploaded .claude directory to {}", project);
     }
