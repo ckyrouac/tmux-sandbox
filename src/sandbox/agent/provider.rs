@@ -110,11 +110,7 @@ pub fn write_agents_md(
     let _ = writeln!(md, "- Commit your work with `git commit` inside each project.");
     let _ = writeln!(
         md,
-        "- Do not install system packages or modify anything outside `/sandbox/`."
-    );
-    let _ = writeln!(
-        md,
-        "- The sandbox has network access. Use it to fetch dependencies (`cargo`, `npm`, etc.)."
+        "- The sandbox has network access and you can install packages freely (e.g. `dnf install`, `cargo`, `npm`, `pip`)."
     );
     let _ = writeln!(md);
 
