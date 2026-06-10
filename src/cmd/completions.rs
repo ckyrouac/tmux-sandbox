@@ -78,13 +78,13 @@ complete -F _tmux_sandbox_complete tmux-sandbox
 // Zsh
 // ---------------------------------------------------------------------------
 const ZSH_SCRIPT: &str = r#"
-#compdef tmux-sandbox
 # tmux-sandbox zsh completion
 # Add the following to your ~/.zshrc:
 #   eval "$(tmux-sandbox completions zsh)"
 
 _tmux_sandbox() {
-    local -a subcommands
+    local -a subcommands sandbox_names
+
     subcommands=(
         'add:Add project(s) to an existing sandbox'
         'pull:Download, review and pull changes'
@@ -96,41 +96,34 @@ _tmux_sandbox() {
         'completions:Print shell completion script'
     )
 
-    local -a name_commands
-    name_commands=(add pull delete save recreate)
+    # Word 2 is the subcommand
+    if (( CURRENT == 2 )); then
+        _describe 'subcommand' subcommands
+        return
+    fi
 
-    local -a sandbox_names
+    # Words 3+ are subcommand arguments; fetch sandbox names lazily
+    local subcmd=$words[2]
     sandbox_names=(${(f)"$(tmux-sandbox --complete-sandboxes 2>/dev/null)"})
 
-    local state
-    _arguments -C \
-        '1:subcommand:->subcommand' \
-        '*::args:->args' \
-        && return 0
-
-    case $state in
-        subcommand)
-            _describe 'subcommand' subcommands
+    case $subcmd in
+        add|pull|save|recreate)
+            (( CURRENT == 3 )) && compadd -a sandbox_names
             ;;
-        args)
-            case $words[1] in
-                add|pull|save|recreate)
-                    _arguments '1:sandbox name:(${sandbox_names[@]})'
-                    ;;
-                delete)
-                    _arguments \
-                        '1:sandbox name:(${sandbox_names[@]})' \
-                        '--purge[Delete sandbox and purge saved session state]'
-                    ;;
-                completions)
-                    _arguments '1:shell:(bash zsh fish)'
-                    ;;
+        delete)
+            case $CURRENT in
+                3) compadd -a sandbox_names ;;
+                *) compadd -- --purge ;;
             esac
+            ;;
+        completions)
+            (( CURRENT == 3 )) && compadd bash zsh fish
             ;;
     esac
 }
 
-_tmux_sandbox "$@"
+# Register the completion function (works with both eval and fpath)
+compdef _tmux_sandbox tmux-sandbox
 "#;
 
 // ---------------------------------------------------------------------------
