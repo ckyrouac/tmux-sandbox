@@ -237,6 +237,9 @@ pub fn cmd_create(args: &[String]) -> anyhow::Result<()> {
     credentials::upload_credentials(&*sandbox_provider, &name);
     agent_provider.upload_config(&*sandbox_provider, &name, true);
 
+    // Write AGENTS.md to /sandbox/ so the agent understands the layout
+    agent::provider::write_agents_md(&*sandbox_provider, &name, &*agent_provider, &selected);
+
     // Restore saved session state
     session_state::restore_session_state(&*sandbox_provider, &*agent_provider, &name);
 
@@ -250,7 +253,7 @@ pub fn cmd_create(args: &[String]) -> anyhow::Result<()> {
         env::var("SANDBOX_INITIAL_PROMPT").unwrap_or_default()
     };
 
-    let agent_cmd = agent_provider.agent_cmd(&primary_project, &prompt, has_state);
+    let agent_cmd = agent_provider.agent_cmd(&prompt, has_state);
 
     // Create tmux session with 3-pane layout
     tmux::setup_sandbox_layout(&session, &name, &primary_project, &connect_cmd, &agent_cmd);
@@ -312,9 +315,13 @@ pub fn cmd_resume(name: &str) -> anyhow::Result<()> {
     credentials::upload_credentials(&*sandbox_provider, name);
     agent_provider.upload_config(&*sandbox_provider, name, false);
 
+    // Refresh AGENTS.md (projects list is unchanged but agent notes may differ)
+    let projects = metadata::read_projects(name);
+    agent::provider::write_agents_md(&*sandbox_provider, name, &*agent_provider, &projects);
+
     let has_state = session_state::has_session_state(name);
     let connect_cmd = sandbox_provider.shell_cmd(name);
-    let agent_cmd = agent_provider.agent_cmd(&primary_project, "", has_state);
+    let agent_cmd = agent_provider.agent_cmd("", has_state);
 
     tmux::setup_sandbox_layout(&session, name, &primary_project, &connect_cmd, &agent_cmd);
 

@@ -105,21 +105,22 @@ impl AgentProvider for OpenCodeAgent {
         }
     }
 
-    fn agent_cmd(
-        &self,
-        primary_project: &str,
-        prompt: &str,
-        _has_session_state: bool,
-    ) -> String {
-        // The project path is a positional argument, not a --cwd flag.
-        // Use --prompt to pass an initial message when provided.
-        let project_path = format!("{}/{}", config::SANDBOX_MOUNT, primary_project);
+    fn agent_cmd(&self, prompt: &str, _has_session_state: bool) -> String {
+        // opencode is launched from /sandbox so it can see all projects.
+        // AGENTS.md at /sandbox/ is picked up automatically.
         if !prompt.is_empty() {
             let escaped = shell_escape(prompt);
-            format!("opencode --prompt {} '{}'", escaped, project_path)
+            format!("opencode --prompt {} '{}'", escaped, crate::config::SANDBOX_MOUNT)
         } else {
-            format!("opencode '{}'", project_path)
+            format!("opencode '{}'", crate::config::SANDBOX_MOUNT)
         }
+    }
+
+    fn agents_md_extra(&self) -> String {
+        "\
+Use `opencode --continue` (or `-c`) to resume the last session after a sandbox restart.\n\
+"
+        .to_string()
     }
 }
 

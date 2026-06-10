@@ -154,12 +154,9 @@ impl AgentProvider for ClaudeAgent {
         println!("Session state restored.");
     }
 
-    fn agent_cmd(
-        &self,
-        _primary_project: &str,
-        prompt: &str,
-        has_session_state: bool,
-    ) -> String {
+    fn agent_cmd(&self, prompt: &str, has_session_state: bool) -> String {
+        // Claude is launched from /sandbox so it can see all projects.
+        // AGENTS.md at /sandbox/ is picked up automatically.
         if !prompt.is_empty() {
             let escaped = shell_escape(prompt);
             format!("claude --bare --dangerously-skip-permissions {}", escaped)
@@ -168,6 +165,13 @@ impl AgentProvider for ClaudeAgent {
         } else {
             "claude --bare --dangerously-skip-permissions".to_string()
         }
+    }
+
+    fn agents_md_extra(&self) -> String {
+        "\
+Use `claude --continue` to resume a previous conversation after a sandbox restart.\n\
+"
+        .to_string()
     }
 }
 
