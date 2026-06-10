@@ -201,6 +201,9 @@ pub fn cmd_create(args: &[String]) -> anyhow::Result<()> {
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
 
+    // Ensure the sandbox container restarts automatically after a host reboot.
+    provider.configure_restart_policy(&name);
+
     // Upload each selected project
     let mut upload_success = 0;
     for project in &selected {
@@ -235,13 +238,13 @@ pub fn cmd_create(args: &[String]) -> anyhow::Result<()> {
     let claude_cmd = if !prompt.is_empty() {
         // Shell-escape the prompt
         let escaped = shell_escape(&prompt);
-        format!("claude --dangerously-skip-permissions {}", escaped)
+        format!("claude --bare --dangerously-skip-permissions {}", escaped)
     } else {
         let state_dir = config::session_state_dir().join(&name);
         if state_dir.join("projects").is_dir() {
-            "claude --continue --dangerously-skip-permissions".to_string()
+            "claude --bare --continue --dangerously-skip-permissions".to_string()
         } else {
-            "claude --dangerously-skip-permissions".to_string()
+            "claude --bare --dangerously-skip-permissions".to_string()
         }
     };
 
@@ -284,6 +287,9 @@ pub fn cmd_resume(name: &str) -> anyhow::Result<()> {
         );
     }
 
+    // Start the container if it was stopped (e.g., after a host reboot)
+    provider.ensure_running(name)?;
+
     // If tmux session already exists, just switch to it
     if tmux::has_session(&session) {
         println!("Switching to sandbox '{}'.", name);
@@ -300,7 +306,7 @@ pub fn cmd_resume(name: &str) -> anyhow::Result<()> {
 
     // Create tmux session with 3-pane layout
     let connect_cmd = provider.shell_cmd(name);
-    let claude_cmd = "claude --continue --dangerously-skip-permissions".to_string();
+    let claude_cmd = "claude --bare --continue --dangerously-skip-permissions".to_string();
 
     tmux::setup_sandbox_layout(&session, name, &primary_project, &connect_cmd, &claude_cmd);
 

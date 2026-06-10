@@ -25,8 +25,9 @@ impl SandboxProvider for OpenShellProvider {
                 "--policy",
                 &policy.to_string_lossy(),
                 "--provider",
-                "vertex",
+                "vertex-local",
                 "--auto-providers",
+                "--allow-containers",
                 "--no-tty",
                 "--",
                 "sleep",
@@ -39,6 +40,61 @@ impl SandboxProvider for OpenShellProvider {
             .context("failed to spawn openshell sandbox create")?;
 
         Ok(child.id())
+    }
+
+    fn configure_restart_policy(&self, name: &str) {
+        // Ensure the sandbox container restarts automatically after a host reboot.
+        // Requires loginctl enable-linger for rootless podman.
+        let container = format!("openshell-sandbox-{}", name);
+        let _ = Command::new("podman")
+            .args(["update", "--restart=always", &container])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .output();
+    }
+
+    fn ensure_running(&self, name: &str) -> anyhow::Result<()> {
+        let container = format!("openshell-sandbox-{}", name);
+
+        // Check if the container is in exited state
+        let inspect = Command::new("podman")
+            .args(["inspect", "--format", "{{.State.Status}}", &container])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output();
+
+        let is_exited = inspect
+            .ok()
+            .and_then(|o| {
+                if o.status.success() {
+                    Some(String::from_utf8_lossy(&o.stdout).trim().to_string())
+                } else {
+                    None
+                }
+            })
+            .map(|status| status == "exited")
+            .unwrap_or(false);
+
+        if is_exited {
+            println!("Starting stopped container...");
+            Command::new("podman")
+                .args(["start", &container])
+                .stdout(Stdio::null())
+                .status()
+                .ok();
+
+            // Wait for sandbox to become reachable
+            let mut retries = 0u32;
+            while !self.is_reachable(name) {
+                retries += 1;
+                if retries > 60 {
+                    anyhow::bail!("timed out waiting for sandbox '{}' to start", name);
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        }
+
+        Ok(())
     }
 
     fn delete(&self, name: &str) {

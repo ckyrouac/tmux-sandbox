@@ -29,8 +29,10 @@ pub fn save_session_state(provider: &dyn SandboxProvider, name: &str) {
     let _ = fs::remove_dir_all(&state_dir);
     let _ = fs::create_dir_all(&state_dir);
 
-    // Download session-critical directories and files
-    for subdir in &["projects", "file-history", "todos"] {
+    // Download session-critical directories and files.
+    // sessions/ is included because claude --continue uses it to locate the most
+    // recent conversation; without it the session reference is broken after recreate.
+    for subdir in &["projects", "sessions", "file-history", "todos"] {
         if provider.test_dir(name, &format!("~/.claude/{}", subdir)) {
             let dest = state_dir.join(subdir);
             if !provider.download(
@@ -75,14 +77,17 @@ pub fn restore_session_state(provider: &dyn SandboxProvider, name: &str) {
     // Ensure ~/.claude exists in sandbox
     provider.run_cmd_silent(name, "mkdir -p ~/.claude");
 
-    // Upload session directories
-    for subdir in &["projects", "file-history", "todos"] {
+    // Upload session directories.
+    // openshell upload places the source *inside* the destination (like cp),
+    // so upload into /sandbox/.claude/ — not /sandbox/.claude/$subdir — to
+    // restore e.g. /sandbox/.claude/projects/ instead of /sandbox/.claude/projects/projects/.
+    for subdir in &["projects", "sessions", "file-history", "todos"] {
         let src = state_dir.join(subdir);
         if src.is_dir() {
             if !provider.upload(
                 name,
                 &src.to_string_lossy(),
-                &format!("/sandbox/.claude/{}", subdir),
+                "/sandbox/.claude/",
             ) {
                 eprintln!("Warning: failed to upload {}", subdir);
             }

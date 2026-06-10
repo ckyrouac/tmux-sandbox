@@ -14,6 +14,7 @@ Usage:
   tmux-sandbox delete <name>         Tear down sandbox and tmux session
   tmux-sandbox delete <name> --purge Delete sandbox and purge saved session state
   tmux-sandbox save <name>           Save Claude session state from a running sandbox
+  tmux-sandbox saveall               Save Claude session state for all running sandboxes
   tmux-sandbox recreate <name>       Delete + recreate, preserving Claude session
   tmux-sandbox list                  List existing sandboxes
 
@@ -32,6 +33,7 @@ fn main() {
         Some("pull") => cmd::pull::cmd_pull(&args[1..]),
         Some("delete") => cmd::delete::cmd_delete(&args[1..]),
         Some("save") => cmd::save::cmd_save(&args[1..]),
+        Some("saveall") => cmd::saveall::cmd_saveall(),
         Some("recreate") => cmd::recreate::cmd_recreate(&args[1..]),
         Some("list") => cmd::list::cmd_list(),
         _ => cmd::create::cmd_create(&args),

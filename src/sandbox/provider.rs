@@ -11,6 +11,16 @@ pub trait SandboxProvider {
     /// Create a new sandbox. Returns a background process PID.
     fn create(&self, name: &str) -> anyhow::Result<u32>;
 
+    /// Apply post-creation configuration (e.g., set restart policy).
+    /// Best-effort: errors are ignored.
+    fn configure_restart_policy(&self, _name: &str) {}
+
+    /// Ensure the sandbox container is running, starting it if it was stopped
+    /// (e.g., after a host reboot). Returns an error if it cannot be started.
+    fn ensure_running(&self, _name: &str) -> anyhow::Result<()> {
+        Ok(())
+    }
+
     /// Delete a sandbox (best-effort, ignores errors).
     fn delete(&self, name: &str);
 

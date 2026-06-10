@@ -18,7 +18,7 @@ pub fn upload_credentials(provider: &dyn SandboxProvider, name: &str) {
             .args([
                 "-c",
                 &format!(
-                    "source {:?} 2>/dev/null; for var in ANTHROPIC_MODEL CLOUD_ML_REGION; do echo \"$var=${{!var}}\"; done",
+                    "source {:?} 2>/dev/null; for var in ANTHROPIC_MODEL; do echo \"$var=${{!var}}\"; done",
                     localrc.to_string_lossy()
                 ),
             ])
@@ -36,7 +36,7 @@ pub fn upload_credentials(provider: &dyn SandboxProvider, name: &str) {
         }
     } else {
         // Check env vars directly (may already be set)
-        for var in &["ANTHROPIC_MODEL", "CLOUD_ML_REGION"] {
+        for var in &["ANTHROPIC_MODEL"] {
             if let Ok(val) = std::env::var(var) {
                 if !val.is_empty() {
                     env_vars.push((var.to_string(), val));
@@ -56,11 +56,19 @@ pub fn upload_credentials(provider: &dyn SandboxProvider, name: &str) {
         Err(_) => return,
     };
 
-    // Ensure $HOME/.local/bin is on PATH
+    // Ensure $HOME/.local/bin is on PATH (claude symlink lives there)
     let _ = writeln!(f, "export PATH=\"$HOME/.local/bin:$PATH\"");
-    // No browser in the sandbox
+    // No browser in the sandbox — print OAuth URLs for manual copy-paste
     let _ = writeln!(f, "export BROWSER=echo");
+    // vertex-local provider: the OpenShell gateway proxies Vertex AI requests
+    // via a local inference endpoint. Claude connects to inference.local
+    // (resolved by the gateway) with a dummy API key; real credentials are
+    // injected by the provider transparently.
+    let _ = writeln!(f, "export ANTHROPIC_BASE_URL=\"https://inference.local\"");
+    let _ = writeln!(f, "export ANTHROPIC_API_KEY=unused");
+    let _ = writeln!(f, "export CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1");
 
+    // Write optional env vars (only if set on the host)
     for (key, value) in &env_vars {
         let _ = writeln!(f, "export {}='{}'", key, value);
     }
@@ -69,7 +77,8 @@ pub fn upload_credentials(provider: &dyn SandboxProvider, name: &str) {
     // Upload env file
     provider.upload_silent(name, &env_file.to_string_lossy(), config::SANDBOX_MOUNT);
 
-    // Ensure every new shell sources the env file
+    // Ensure every new shell inside the sandbox sources the env file
+    // automatically (survives SSH reconnects).
     let sandbox_env = config::SANDBOX_ENV_FILE;
     provider.run_cmd_silent(
         name,
