@@ -1,5 +1,7 @@
 # tmux-sandbox
 
+> ⚠️ **Work in progress.** This project is primarily for my personal use. It is completely vibe coded and comes with no guarantees of stability, documentation completeness, or suitability for anyone else's setup.
+
 A CLI tool that creates isolated development sandboxes managed through tmux sessions. It handles the full lifecycle: spinning up a sandbox, uploading your projects, configuring credentials, and setting up a multi-pane tmux layout ready for development with your preferred AI coding agent (Claude Code, Goose, Aider, etc.) or without one.
 
 ## How it works
@@ -25,9 +27,11 @@ When you create a sandbox, tmux-sandbox:
 
 ## Installation
 
+```sh
+cargo xtask install
 ```
-cargo install --path .
-```
+
+This builds a release binary and copies it to `~/.local/bin/tmux-sandbox`.
 
 ### Prerequisites
 
