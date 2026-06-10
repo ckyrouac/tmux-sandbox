@@ -111,12 +111,14 @@ impl AgentProvider for OpenCodeAgent {
         prompt: &str,
         _has_session_state: bool,
     ) -> String {
+        // The project path is a positional argument, not a --cwd flag.
+        // Use --prompt to pass an initial message when provided.
         let project_path = format!("{}/{}", config::SANDBOX_MOUNT, primary_project);
         if !prompt.is_empty() {
             let escaped = shell_escape(prompt);
-            format!("opencode --cwd '{}' {}", project_path, escaped)
+            format!("opencode --prompt {} '{}'", escaped, project_path)
         } else {
-            format!("opencode --cwd '{}'", project_path)
+            format!("opencode '{}'", project_path)
         }
     }
 }
