@@ -1,13 +1,13 @@
 # tmux-sandbox
 
-A CLI tool that creates isolated cloud development sandboxes managed through tmux sessions. It handles the full lifecycle: spinning up a sandbox, uploading your projects, configuring credentials, and setting up a multi-pane tmux layout ready for development with your preferred AI coding agent (Claude Code, Goose, Aider, etc.) or without one.
+A CLI tool that creates isolated development sandboxes managed through tmux sessions. It handles the full lifecycle: spinning up a sandbox, uploading your projects, configuring credentials, and setting up a multi-pane tmux layout ready for development with your preferred AI coding agent (Claude Code, Goose, Aider, etc.) or without one.
 
 ## How it works
 
 When you create a sandbox, tmux-sandbox:
 
-1. Selects projects from `~/projects` (via fzf or CLI args)
-2. Creates a cloud sandbox via the configured provider (currently [OpenShell](https://github.com/nicholasgasior/openshell))
+1. Selects projects from `$TMUX_SANDBOX_PROJECTS` (default: `~/projects`) (via fzf or CLI args)
+2. Creates a cloud sandbox via the configured provider (currently only supports [OpenShell](https://github.com/nicholasgasior/openshell))
 3. Waits for SSH connectivity
 4. Uploads your selected projects (including `.git` and `.claude` directories)
 5. Uploads API credentials and agent configuration
