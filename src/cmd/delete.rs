@@ -5,6 +5,7 @@ use anyhow::bail;
 use crate::config;
 use crate::name::{tmux_session, validate_name};
 use crate::sandbox::{metadata, provider, session_state, tmux};
+use crate::sandbox::agent;
 
 pub fn cmd_delete(args: &[String]) -> anyhow::Result<()> {
     let mut name = String::new();
@@ -34,20 +35,21 @@ pub fn cmd_delete(args: &[String]) -> anyhow::Result<()> {
     let sandbox_type = metadata::read_type(&name);
     let prov = provider::create_provider(&sandbox_type)?;
 
+    let agent_type = metadata::read_agent(&name);
+    let agent_prov = agent::provider::create_agent(&agent_type)?;
+
     let session = tmux_session(&name);
 
     // Kill tmux session
     tmux::kill_session(&session);
 
     // Save session state while sandbox is still running
-    session_state::save_session_state(&*prov, &name);
+    session_state::save_session_state(&*prov, &*agent_prov, &name);
 
     // Kill the backgrounded host process
     if let Some(pid) = metadata::read_pid(&name) {
-        // Check if process exists
         if libc_kill(pid as i32, 0) {
             let _ = libc_kill(pid as i32, 15); // SIGTERM
-            // Wait briefly for it to exit
             for _ in 0..10 {
                 if !libc_kill(pid as i32, 0) {
                     break;
@@ -97,9 +99,7 @@ pub fn cmd_delete(args: &[String]) -> anyhow::Result<()> {
 }
 
 /// Check if a process exists (kill -0) or send a signal.
-/// Returns true if the process exists/signal was sent successfully.
 fn libc_kill(pid: i32, sig: i32) -> bool {
-    // Use the kill command since we can't use libc directly without the dep
     std::process::Command::new("kill")
         .args([&format!("-{}", sig), &pid.to_string()])
         .stderr(std::process::Stdio::null())

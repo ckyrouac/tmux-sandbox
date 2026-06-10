@@ -13,14 +13,19 @@ Usage:
   tmux-sandbox pull <name>           Download, review + pull changes
   tmux-sandbox delete <name>         Tear down sandbox and tmux session
   tmux-sandbox delete <name> --purge Delete sandbox and purge saved session state
-  tmux-sandbox save <name>           Save Claude session state from a running sandbox
-  tmux-sandbox saveall               Save Claude session state for all running sandboxes
-  tmux-sandbox recreate <name>       Delete + recreate, preserving Claude session
+  tmux-sandbox save <name>           Save agent session state from a running sandbox
+  tmux-sandbox saveall               Save agent session state for all running sandboxes
+  tmux-sandbox recreate <name>       Delete + recreate, preserving agent session
   tmux-sandbox list                  List existing sandboxes
   tmux-sandbox completions <shell>   Print shell completion script (bash, zsh, fish)
 
+Create options:
+  --agent <agent>                    Coding agent to use (opencode, claude) [default: opencode]
+  --prompt <text>                    Initial prompt to send to the agent
+  -- <project>...                    Projects to include (skips fzf)
+
 Options:
-  -h, --help                          Show this help message";
+  -h, --help                         Show this help message";
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();

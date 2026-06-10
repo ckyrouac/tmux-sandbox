@@ -6,21 +6,31 @@ use anyhow::bail;
 use crate::config;
 use crate::name::{tmux_session, validate_name};
 use crate::sandbox::{
-    claude_config, credentials, metadata, projects, provider, session_state, tmux,
+    credentials, metadata, projects, provider, session_state, tmux,
 };
+use crate::sandbox::agent;
 
 pub fn cmd_create(args: &[String]) -> anyhow::Result<()> {
     let mut name = String::new();
     let mut initial_prompt = String::new();
+    let mut agent_type = String::new();
     let mut cli_projects: Vec<String> = Vec::new();
 
-    // Parse arguments: [name] [--prompt TEXT] [-- PROJECT ...]
+    // Parse arguments: [name] [--agent AGENT] [--prompt TEXT] [-- PROJECT ...]
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--prompt" => {
                 if i + 1 < args.len() {
                     initial_prompt = args[i + 1].clone();
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            "--agent" => {
+                if i + 1 < args.len() {
+                    agent_type = args[i + 1].clone();
                     i += 2;
                 } else {
                     i += 1;
@@ -39,6 +49,12 @@ pub fn cmd_create(args: &[String]) -> anyhow::Result<()> {
         }
     }
 
+    // Default agent from env var or compiled-in default
+    if agent_type.is_empty() {
+        agent_type = env::var("SANDBOX_AGENT")
+            .unwrap_or_else(|_| agent::provider::DEFAULT_AGENT.to_string());
+    }
+
     // Auto-detect sandbox name from PWD
     let pwd = env::current_dir().unwrap_or_default();
     let projects_dir = config::projects_dir();
@@ -52,11 +68,7 @@ pub fn cmd_create(args: &[String]) -> anyhow::Result<()> {
 
     // Prompt for sandbox name if not provided
     if name.is_empty() {
-        if default_name.is_empty() {
-            print!("Sandbox name: ");
-        } else {
-            print!("Sandbox name: ");
-        }
+        print!("Sandbox name: ");
         io::stdout().flush()?;
         let stdin = io::stdin();
         let mut line = String::new();
@@ -82,6 +94,9 @@ pub fn cmd_create(args: &[String]) -> anyhow::Result<()> {
         }
         return cmd_resume(&name);
     }
+
+    // Validate agent type early so we fail before doing any work
+    agent::provider::create_agent(&agent_type)?;
 
     // Select projects: CLI args > env var > saved session > interactive fzf
     let selected: Vec<String>;
@@ -128,7 +143,6 @@ pub fn cmd_create(args: &[String]) -> anyhow::Result<()> {
             }
 
             let preselect = if !current_project.is_empty() {
-                // Move current project to front
                 git_projects.retain(|p| p != &current_project);
                 git_projects.insert(0, current_project.clone());
                 true
@@ -163,23 +177,27 @@ pub fn cmd_create(args: &[String]) -> anyhow::Result<()> {
         println!("  - {}", p);
     }
 
-    // Create provider
-    let provider = provider::create_provider("openshell")?;
+    // Create sandbox provider
+    let sandbox_provider = provider::create_provider("openshell")?;
 
-    // Create metadata directory
-    metadata::write_type(&name, provider.provider_type())?;
+    // Create agent provider
+    let agent_provider = agent::provider::create_agent(&agent_type)?;
+
+    // Write metadata
+    metadata::write_type(&name, sandbox_provider.provider_type())?;
+    metadata::write_agent(&name, agent_provider.agent_type())?;
     metadata::write_projects(&name, &selected)?;
 
     let primary_project = selected[0].clone();
 
-    // Create sandbox
     println!(
-        "Creating {} sandbox '{}'...",
-        provider.provider_type(),
+        "Creating {} sandbox '{}' (agent: {})...",
+        sandbox_provider.provider_type(),
         name,
+        agent_provider.agent_type(),
     );
 
-    let pid = provider.create(&name)?;
+    let pid = sandbox_provider.create(&name)?;
     metadata::write_pid(&name, pid)?;
 
     // Wait for sandbox to become ready
@@ -189,45 +207,42 @@ pub fn cmd_create(args: &[String]) -> anyhow::Result<()> {
         .unwrap_or(300);
 
     let mut retries = 0u64;
-    while !provider.is_reachable(&name) {
+    while !sandbox_provider.is_reachable(&name) {
         retries += 1;
         if retries > max_retries {
             metadata::remove_sandbox_dir(&name)?;
-            bail!(
-                "timed out waiting for sandbox '{}' to start",
-                name
-            );
+            bail!("timed out waiting for sandbox '{}' to start", name);
         }
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
 
     // Ensure the sandbox container restarts automatically after a host reboot.
-    provider.configure_restart_policy(&name);
+    sandbox_provider.configure_restart_policy(&name);
 
     // Upload each selected project
     let mut upload_success = 0;
     for project in &selected {
-        if projects::upload_project(&*provider, &name, project) {
+        if projects::upload_project(&*sandbox_provider, &name, project) {
             upload_success += 1;
         }
     }
 
     if upload_success == 0 {
-        provider.delete(&name);
+        sandbox_provider.delete(&name);
         metadata::remove_sandbox_dir(&name)?;
         bail!("all project uploads failed");
     }
 
-    // Upload API credentials, env vars, and Claude Code config
-    credentials::upload_credentials(&*provider, &name);
-    claude_config::upload_claude_config(&*provider, &name, true);
+    // Upload API credentials and agent config
+    credentials::upload_credentials(&*sandbox_provider, &name);
+    agent_provider.upload_config(&*sandbox_provider, &name, true);
 
     // Restore saved session state
-    session_state::restore_session_state(&*provider, &name);
+    session_state::restore_session_state(&*sandbox_provider, &*agent_provider, &name);
 
-    // Build claude command
+    let has_state = session_state::has_session_state(&name);
     let session = tmux_session(&name);
-    let connect_cmd = provider.shell_cmd(&name);
+    let connect_cmd = sandbox_provider.shell_cmd(&name);
 
     let prompt = if !initial_prompt.is_empty() {
         initial_prompt
@@ -235,25 +250,15 @@ pub fn cmd_create(args: &[String]) -> anyhow::Result<()> {
         env::var("SANDBOX_INITIAL_PROMPT").unwrap_or_default()
     };
 
-    let claude_cmd = if !prompt.is_empty() {
-        // Shell-escape the prompt
-        let escaped = shell_escape(&prompt);
-        format!("claude --bare --dangerously-skip-permissions {}", escaped)
-    } else {
-        let state_dir = config::session_state_dir().join(&name);
-        if state_dir.join("projects").is_dir() {
-            "claude --bare --continue --dangerously-skip-permissions".to_string()
-        } else {
-            "claude --bare --dangerously-skip-permissions".to_string()
-        }
-    };
+    let agent_cmd = agent_provider.agent_cmd(&primary_project, &prompt, has_state);
 
     // Create tmux session with 3-pane layout
-    tmux::setup_sandbox_layout(&session, &name, &primary_project, &connect_cmd, &claude_cmd);
+    tmux::setup_sandbox_layout(&session, &name, &primary_project, &connect_cmd, &agent_cmd);
 
     println!();
     println!("Sandbox '{}' created.", name);
-    println!("  Type:     {}", provider.provider_type());
+    println!("  Type:     {}", sandbox_provider.provider_type());
+    println!("  Agent:    {}", agent_provider.agent_type());
     println!("  Session:  {}", session);
 
     // Attach or switch (skip when running non-interactively)
@@ -273,12 +278,15 @@ pub fn cmd_resume(name: &str) -> anyhow::Result<()> {
     }
 
     let sandbox_type = metadata::read_type(name);
-    let provider = provider::create_provider(&sandbox_type)?;
+    let sandbox_provider = provider::create_provider(&sandbox_type)?;
+
+    let agent_type = metadata::read_agent(name);
+    let agent_provider = agent::provider::create_agent(&agent_type)?;
 
     let session = tmux_session(name);
 
     // Verify sandbox still exists
-    if !provider.exists(name) {
+    if !sandbox_provider.exists(name) {
         bail!(
             "sandbox '{}' not found in provider '{}' — use 'tmux-sandbox delete {}' and recreate",
             name,
@@ -288,7 +296,7 @@ pub fn cmd_resume(name: &str) -> anyhow::Result<()> {
     }
 
     // Start the container if it was stopped (e.g., after a host reboot)
-    provider.ensure_running(name)?;
+    sandbox_provider.ensure_running(name)?;
 
     // If tmux session already exists, just switch to it
     if tmux::has_session(&session) {
@@ -300,32 +308,24 @@ pub fn cmd_resume(name: &str) -> anyhow::Result<()> {
     // Determine primary project
     let primary_project = metadata::primary_project(name)?;
 
-    // Re-upload credentials and Claude config (may have changed since create)
-    credentials::upload_credentials(&*provider, name);
-    claude_config::upload_claude_config(&*provider, name, false);
+    // Re-upload credentials and agent config (may have changed since create)
+    credentials::upload_credentials(&*sandbox_provider, name);
+    agent_provider.upload_config(&*sandbox_provider, name, false);
 
-    // Create tmux session with 3-pane layout
-    let connect_cmd = provider.shell_cmd(name);
-    let claude_cmd = "claude --bare --continue --dangerously-skip-permissions".to_string();
+    let has_state = session_state::has_session_state(name);
+    let connect_cmd = sandbox_provider.shell_cmd(name);
+    let agent_cmd = agent_provider.agent_cmd(&primary_project, "", has_state);
 
-    tmux::setup_sandbox_layout(&session, name, &primary_project, &connect_cmd, &claude_cmd);
+    tmux::setup_sandbox_layout(&session, name, &primary_project, &connect_cmd, &agent_cmd);
 
     println!();
     println!("Sandbox '{}' resumed.", name);
-    println!("  Type:     {}", provider.provider_type());
+    println!("  Type:     {}", sandbox_provider.provider_type());
+    println!("  Agent:    {}", agent_provider.agent_type());
     println!("  Session:  {}", session);
 
     // Attach or switch
     tmux::switch_or_attach(&session);
 
     Ok(())
-}
-
-/// Shell-escape a string (bash printf %q equivalent).
-fn shell_escape(s: &str) -> String {
-    // Use single quotes, escaping any embedded single quotes
-    if s.is_empty() {
-        return "''".to_string();
-    }
-    format!("'{}'", s.replace('\'', "'\\''"))
 }

@@ -3,6 +3,7 @@ use std::fs;
 use crate::config;
 use crate::name::tmux_session;
 use crate::sandbox::{metadata, provider, tmux};
+use crate::sandbox::agent;
 
 pub fn cmd_list() -> anyhow::Result<()> {
     let sandboxes_dir = config::sandboxes_dir();
@@ -53,12 +54,12 @@ pub fn cmd_list() -> anyhow::Result<()> {
     }
 
     println!(
-        "{:<20} {:<15} {:<12} {}",
-        "NAME", "PROVIDER", "TMUX", "PROJECTS"
+        "{:<20} {:<15} {:<12} {:<12} {}",
+        "NAME", "PROVIDER", "AGENT", "TMUX", "PROJECTS"
     );
     println!(
-        "{:<20} {:<15} {:<12} {}",
-        "----", "--------", "----", "--------"
+        "{:<20} {:<15} {:<12} {:<12} {}",
+        "----", "--------", "-----", "----", "--------"
     );
 
     for name in &names {
@@ -68,25 +69,28 @@ pub fn cmd_list() -> anyhow::Result<()> {
             Err(_) => continue,
         };
 
+        let agent_type = metadata::read_agent(name);
+        // Show the raw string even if it's an unknown agent
+        let agent_display = agent::provider::create_agent(&agent_type)
+            .map(|a| a.agent_type().to_string())
+            .unwrap_or_else(|_| format!("{}(?)", agent_type));
+
         let session = tmux_session(name);
 
-        // Provider status
         let prov_status = prov.status(name);
 
-        // Tmux status
         let tmux_status = if tmux::has_session(&session) {
             "active"
         } else {
             "none"
         };
 
-        // Projects
         let projects = metadata::read_projects(name);
         let projects_str = projects.join(" ");
 
         println!(
-            "{:<20} {:<15} {:<12} {}",
-            name, prov_status, tmux_status, projects_str
+            "{:<20} {:<15} {:<12} {:<12} {}",
+            name, prov_status, agent_display, tmux_status, projects_str
         );
     }
 

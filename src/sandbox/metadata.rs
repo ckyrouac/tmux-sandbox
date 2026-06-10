@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use anyhow::bail;
 
 use crate::config;
+use crate::sandbox::agent::provider::DEFAULT_AGENT;
 
 pub fn sandbox_dir(name: &str) -> PathBuf {
     config::sandboxes_dir().join(name)
@@ -13,13 +14,29 @@ pub fn read_type(name: &str) -> String {
     let type_file = sandbox_dir(name).join("type");
     fs::read_to_string(&type_file)
         .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "claude".to_string())
+        .unwrap_or_else(|_| "openshell".to_string())
 }
 
 pub fn write_type(name: &str, sandbox_type: &str) -> anyhow::Result<()> {
     let dir = sandbox_dir(name);
     fs::create_dir_all(&dir)?;
     fs::write(dir.join("type"), sandbox_type)?;
+    Ok(())
+}
+
+/// Read the agent type for a sandbox. Falls back to the default agent if unset.
+pub fn read_agent(name: &str) -> String {
+    let agent_file = sandbox_dir(name).join("agent");
+    fs::read_to_string(&agent_file)
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|_| DEFAULT_AGENT.to_string())
+}
+
+/// Persist the agent type for a sandbox.
+pub fn write_agent(name: &str, agent_type: &str) -> anyhow::Result<()> {
+    let dir = sandbox_dir(name);
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join("agent"), agent_type)?;
     Ok(())
 }
 

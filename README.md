@@ -47,19 +47,23 @@ tmux-sandbox add <name>            Add project(s) to an existing sandbox
 tmux-sandbox pull <name>           Download, review + pull changes
 tmux-sandbox delete <name>         Tear down sandbox and tmux session
 tmux-sandbox delete <name> --purge Delete sandbox and purge saved session state
-tmux-sandbox save <name>           Save session state from a running sandbox
-tmux-sandbox recreate <name>       Delete + recreate, preserving session state
+tmux-sandbox save <name>           Save agent session state from a running sandbox
+tmux-sandbox recreate <name>       Delete + recreate, preserving agent session
 tmux-sandbox list                  List existing sandboxes
 ```
 
 ### Create a sandbox
 
 ```sh
-# Interactive: prompts for name, opens fzf to select projects
+# Interactive: prompts for name, opens fzf to select projects (default agent: opencode)
 tmux-sandbox
 
 # Named sandbox, interactive project selection
 tmux-sandbox my-feature
+
+# Named sandbox with a specific agent
+tmux-sandbox my-feature --agent claude
+tmux-sandbox my-feature --agent opencode
 
 # Named sandbox with specific projects
 tmux-sandbox my-feature -- project-a project-b
@@ -79,10 +83,10 @@ tmux-sandbox list
 ```
 
 ```
-NAME                 PROVIDER        TMUX         PROJECTS
-----                 --------        ----         --------
-my-feature           running         active       project-a project-b
-old-sandbox          absent          none         project-c
+NAME                 PROVIDER        AGENT        TMUX         PROJECTS
+----                 --------        -----        ----         --------
+my-feature           running         opencode     active       project-a project-b
+old-sandbox          absent          claude       none         project-c
 ```
 
 ### Pull changes back
@@ -139,6 +143,7 @@ Tears down the sandbox and creates a fresh one with the same name, restoring the
 
 | Variable | Description | Default |
 |---|---|---|
+| `SANDBOX_AGENT` | Coding agent to use (`opencode`, `claude`) | `opencode` |
 | `SANDBOX_SELECTED_PROJECTS` | Newline-separated list of projects to use (skips fzf) | |
 | `SANDBOX_INITIAL_PROMPT` | Initial prompt to send to the agent | |
 | `SANDBOX_NO_SWITCH` | Set to `1` to skip attaching to the tmux session | |
@@ -151,21 +156,29 @@ Tears down the sandbox and creates a fresh one with the same name, restoring the
 ~/projects/           # Source git repositories
 ~/sandboxes/          # Sandbox metadata
   <name>/
-    type              # Provider type (e.g., "openshell")
+    type              # Sandbox provider type (e.g., "openshell")
+    agent             # Coding agent type (e.g., "opencode", "claude")
     projects          # Newline-separated project list
     pid               # Background process PID
-  .claude-sessions/   # Saved session state
+  .agent-sessions/    # Saved agent session state
     <name>/
-      projects/
+      saved-projects  # Project list snapshot for recreate
+      opencode/       # opencode session data (when agent=opencode)
+      projects/       # Claude session data (when agent=claude)
+      sessions/
       file-history/
       todos/
       .claude.json
-      saved-projects
 ```
 
 ## Architecture
 
-tmux-sandbox uses a provider-based architecture. The `SandboxProvider` trait defines the interface for sandbox backends (create, delete, upload, download, run commands, etc.). Currently the only provider is `OpenShellProvider`, but the design supports adding others.
+tmux-sandbox uses two independent provider-based systems:
+
+- **`SandboxProvider`** — defines the interface for sandbox backends (create, delete, upload, download, run commands, etc.). Currently the only implementation is `OpenShellProvider`.
+- **`AgentProvider`** — defines the interface for coding agent backends (upload config, save/restore session state, build the launch command). Implementations: `OpenCodeAgent` (default) and `ClaudeAgent`.
+
+Adding a new agent requires implementing `AgentProvider` and registering it in `agent::provider::create_agent`.
 
 ## Related projects
 

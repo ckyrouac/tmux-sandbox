@@ -17,8 +17,10 @@ pub fn sandboxes_dir() -> PathBuf {
     home_dir().join("sandboxes")
 }
 
+/// Root directory for saved agent session state.
+/// Each sandbox gets a subdirectory: `<session_state_dir>/<sandbox-name>/`.
 pub fn session_state_dir() -> PathBuf {
-    sandboxes_dir().join(".claude-sessions")
+    sandboxes_dir().join(".agent-sessions")
 }
 
 pub fn sandbox_policy() -> PathBuf {
