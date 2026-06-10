@@ -17,6 +17,7 @@ Usage:
   tmux-sandbox saveall               Save Claude session state for all running sandboxes
   tmux-sandbox recreate <name>       Delete + recreate, preserving Claude session
   tmux-sandbox list                  List existing sandboxes
+  tmux-sandbox completions <shell>   Print shell completion script (bash, zsh, fish)
 
 Options:
   -h, --help                          Show this help message";
@@ -29,6 +30,11 @@ fn main() {
             println!("{}", USAGE);
             process::exit(0);
         }
+        // Internal hook used by the shell completion scripts to enumerate sandboxes.
+        Some("--complete-sandboxes") => {
+            cmd::completions::print_sandbox_names();
+            process::exit(0);
+        }
         Some("add") => cmd::add::cmd_add(&args[1..]),
         Some("pull") => cmd::pull::cmd_pull(&args[1..]),
         Some("delete") => cmd::delete::cmd_delete(&args[1..]),
@@ -36,6 +42,7 @@ fn main() {
         Some("saveall") => cmd::saveall::cmd_saveall(),
         Some("recreate") => cmd::recreate::cmd_recreate(&args[1..]),
         Some("list") => cmd::list::cmd_list(),
+        Some("completions") => cmd::completions::cmd_completions(&args[1..]),
         _ => cmd::create::cmd_create(&args),
     };
 

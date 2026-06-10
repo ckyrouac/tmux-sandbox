@@ -10,7 +10,7 @@ Usage:
   cargo xtask <command>
 
 Commands:
-  install    Build and install tmux-sandbox into ~/.local/bin
+  install    Build and install tmux-sandbox into ~/.local/bin and install shell completions
 ";
 
 fn main() {
@@ -31,8 +31,8 @@ fn run() -> Result<(), DynError> {
     }
 }
 
-/// Build the `tmux-sandbox` binary in release mode and copy it to
-/// `~/.local/bin/tmux-sandbox`, creating the directory if needed.
+/// Build the `tmux-sandbox` binary in release mode, copy it to
+/// `~/.local/bin/tmux-sandbox`, and install shell completion scripts.
 fn install() -> Result<(), DynError> {
     let workspace_root = workspace_root();
 
@@ -60,7 +60,7 @@ fn install() -> Result<(), DynError> {
 
     let binary_dst = install_dir.join("tmux-sandbox");
 
-    // --- copy ---
+    // --- copy binary ---
     fs::copy(&binary_src, &binary_dst)?;
 
     // Make sure the file is executable (unix only; no-op on Windows builds).
@@ -84,6 +84,67 @@ fn install() -> Result<(), DynError> {
             install_dir.display(),
         );
     }
+
+    // --- install shell completions ---
+    install_completions(&binary_dst)?;
+
+    Ok(())
+}
+
+/// Run `tmux-sandbox completions <shell>` and write the output to the
+/// conventional completion file location for each supported shell.
+fn install_completions(binary: &Path) -> Result<(), DynError> {
+    let home = home_dir().ok_or("could not determine home directory")?;
+
+    let shells: &[(&str, PathBuf)] = &[
+        (
+            "bash",
+            home.join(".local/share/bash-completion/completions/tmux-sandbox"),
+        ),
+        (
+            "zsh",
+            home.join(".local/share/zsh/site-functions/_tmux_sandbox"),
+        ),
+        (
+            "fish",
+            home.join(".config/fish/completions/tmux-sandbox.fish"),
+        ),
+    ];
+
+    for (shell, dest) in shells {
+        let output = Command::new(binary)
+            .args(["completions", shell])
+            .output()
+            .map_err(|e| format!("failed to run completions for {shell}: {e}"))?;
+
+        if !output.status.success() {
+            eprintln!("Warning: could not generate {shell} completions, skipping.");
+            continue;
+        }
+
+        if let Some(parent) = dest.parent() {
+            // Skip if the parent directory doesn't exist and we can't create it
+            // (e.g. fish isn't installed). We try to create it but tolerate failure.
+            if let Err(e) = fs::create_dir_all(parent) {
+                eprintln!(
+                    "Warning: could not create {}: {e}, skipping {shell} completions.",
+                    parent.display()
+                );
+                continue;
+            }
+        }
+
+        fs::write(dest, &output.stdout)
+            .map_err(|e| format!("failed to write {shell} completions to {}: {e}", dest.display()))?;
+
+        println!("Completions ({}): {}", shell, dest.display());
+    }
+
+    println!();
+    println!("To activate completions for your current session, run the appropriate command:");
+    println!("  bash: source ~/.local/share/bash-completion/completions/tmux-sandbox");
+    println!("  zsh:  source ~/.local/share/zsh/site-functions/_tmux_sandbox");
+    println!("  fish: # completions are loaded automatically from ~/.config/fish/completions/");
 
     Ok(())
 }

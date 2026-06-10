@@ -71,6 +71,33 @@ pub fn write_pid(name: &str, pid: u32) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// List all sandbox names from the sandboxes directory.
+/// Returns names sorted alphabetically, skipping hidden directories.
+/// Intentionally does no provider validation — used for fast shell completion.
+pub fn list_sandbox_names() -> Vec<String> {
+    let sandboxes_dir = config::sandboxes_dir();
+    if !sandboxes_dir.is_dir() {
+        return vec![];
+    }
+    let mut names = Vec::new();
+    if let Ok(entries) = fs::read_dir(&sandboxes_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            if let Some(n) = path.file_name() {
+                let name = n.to_string_lossy().to_string();
+                if !name.starts_with('.') {
+                    names.push(name);
+                }
+            }
+        }
+    }
+    names.sort();
+    names
+}
+
 pub fn remove_sandbox_dir(name: &str) -> anyhow::Result<()> {
     let dir = sandbox_dir(name);
     if dir.is_dir() {

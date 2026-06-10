@@ -6,3 +6,4 @@ pub mod save;
 pub mod saveall;
 pub mod recreate;
 pub mod list;
+pub mod completions;
