@@ -85,8 +85,34 @@ fn install() -> Result<(), DynError> {
         );
     }
 
+    // --- install sandbox policy ---
+    install_sandbox_policy(&workspace_root)?;
+
     // --- install shell completions ---
     install_completions(&binary_dst)?;
+
+    Ok(())
+}
+
+/// Copy `sandbox-policy.yaml` from the workspace root into
+/// `~/.local/share/tmux-sandbox/sandbox-policy.yaml`.
+fn install_sandbox_policy(workspace_root: &Path) -> Result<(), DynError> {
+    let policy_src = workspace_root.join("sandbox-policy.yaml");
+    if !policy_src.exists() {
+        return Err(format!(
+            "sandbox-policy.yaml not found at {}",
+            policy_src.display()
+        )
+        .into());
+    }
+
+    let home = home_dir().ok_or("could not determine home directory")?;
+    let data_dir = home.join(".local/share/tmux-sandbox");
+    fs::create_dir_all(&data_dir)?;
+
+    let policy_dst = data_dir.join("sandbox-policy.yaml");
+    fs::copy(&policy_src, &policy_dst)?;
+    println!("Policy:    {}", policy_dst.display());
 
     Ok(())
 }

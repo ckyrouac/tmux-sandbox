@@ -141,6 +141,8 @@ pub fn list_session_state_names() -> Vec<String> {
     names.sort();
     names
 }
+
+pub fn remove_sandbox_dir(name: &str) -> anyhow::Result<()> {
     let dir = sandbox_dir(name);
     if dir.is_dir() {
         fs::remove_dir_all(&dir)?;

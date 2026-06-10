@@ -1,0 +1,195 @@
+version: 1
+filesystem_policy:
+  include_workdir: true
+  read_only:
+    - /usr
+    - /lib
+    - /dev/urandom
+    - /app
+    - /etc
+    - /var/log
+  read_write:
+    - /sandbox
+    - /tmp
+    - /dev/null
+    - /dev/tty
+    - /dev/pts
+    - /dev/kvm
+    - /var/tmp
+    - /var/lib
+    - /var/cache
+    - /run
+    - /proc
+landlock:
+  compatibility: best_effort
+process:
+  run_as_user: sandbox
+  run_as_group: sandbox
+network_policies:
+  claude_code:
+    name: claude-code
+    endpoints:
+      - host: api.anthropic.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: full
+      - host: statsig.anthropic.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-write
+      - host: sentry.io
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-write
+      - host: raw.githubusercontent.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-write
+      - host: platform.claude.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-write
+      - host: aiplatform.googleapis.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-write
+      - host: oauth2.googleapis.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-write
+      - host: registry.npmjs.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-write
+      - host: testing-farm.io
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-write
+      - host: artifacts.dev.testing-farm.io
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-write
+    binaries:
+      - path: /usr/local/bin/claude
+      - path: /usr/bin/opencode
+      - path: /usr/bin/node
+      - path: /usr/bin/node-22
+  github_rest_api:
+    name: github-rest-api
+    endpoints:
+      - host: api.github.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+    binaries:
+      - path: /usr/local/bin/claude
+      - path: /usr/bin/gh
+  crates_io:
+    name: crates-io
+    endpoints:
+      - host: index.crates.io
+        port: 443
+      - host: static.crates.io
+        port: 443
+    binaries:
+      - path: /usr/bin/cargo
+  fedora_packages:
+    name: fedora-packages
+    endpoints:
+      - host: mirrors.fedoraproject.org
+        port: 443
+      - host: "*.fedoraproject.org"
+        port: 443
+      - host: fedora.mirrorservice.org
+        port: 443
+      - host: "*.mirrors.fedoraproject.org"
+        port: 443
+      - host: download.fedoraproject.org
+        port: 443
+      - host: dl.fedoraproject.org
+        port: 443
+    binaries:
+      - path: /usr/bin/dnf
+      - path: /usr/bin/dnf5
+      - path: /usr/bin/rpm
+      - path: /usr/libexec/libdnf5/distribution-synchronization
+  github_ssh_over_https:
+    name: github-ssh-over-https
+    endpoints:
+      - host: github.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow:
+              method: GET
+              path: /**/info/refs*
+          - allow:
+              method: POST
+              path: /**/git-upload-pack
+    binaries:
+      - path: /usr/bin/git
+  service_gator:
+    name: service-gator
+    endpoints:
+      - host: host.openshell.internal
+        port: 8081
+        protocol: rest
+        enforcement: enforce
+        access: full
+    binaries:
+      - path: /usr/local/bin/claude
+      - path: /usr/bin/node
+      - path: /usr/bin/node-22
+  container_registries:
+    name: container-registries
+    endpoints:
+      - host: quay.io
+        port: 443
+      - host: "*.quay.io"
+        port: 443
+      - host: docker.io
+        port: 443
+      - host: "*.docker.io"
+        port: 443
+      - host: registry-1.docker.io
+        port: 443
+      - host: ghcr.io
+        port: 443
+      - host: "*.ghcr.io"
+        port: 443
+      - host: pkg-containers.githubusercontent.com
+        port: 443
+    binaries:
+      - path: /usr/bin/podman
+      - path: /usr/bin/crun
+      - path: /usr/bin/conmon
+      - path: /usr/bin/curl
+  atlassian_rovo_mcp:
+    name: atlassian-rovo-mcp
+    endpoints:
+      - host: mcp.atlassian.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: full
+      - host: cf.mcp.atlassian.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: full
+    binaries:
+      - path: /usr/local/bin/claude
+      - path: /usr/bin/node
+      - path: /usr/bin/node-22
