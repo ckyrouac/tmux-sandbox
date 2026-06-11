@@ -145,9 +145,14 @@ fn rewrite_config_for_sandbox(config_path: &std::path::Path) {
         return;
     };
 
-    // Replace "vertex/" model prefix with "anthropic/"
-    let re = Regex::new(r#""vertex/"#).unwrap();
-    let mut rewritten = re.replace_all(&content, r#""anthropic/"#).to_string();
+    // Replace "vertex/" model prefix with "anthropic/" and convert the Vertex
+    // model ID separator "@" to the Anthropic format "-".
+    // e.g. "vertex/claude-opus-4-5@20251101" → "anthropic/claude-opus-4-5-20251101"
+    let re = Regex::new(r#""vertex/([^"@]+)@([^"]+)"#).unwrap();
+    let mut rewritten = re.replace_all(&content, r#""anthropic/$1-$2"#).to_string();
+    // Also handle vertex models without a version suffix (no @)
+    let re_plain = Regex::new(r#""vertex/([^"@]+)"#).unwrap();
+    rewritten = re_plain.replace_all(&rewritten, r#""anthropic/$1"#).to_string();
 
     // Inject the anthropic provider block with inference.local baseURL.
     // If a "provider" key already exists, insert inside it; otherwise add one.
