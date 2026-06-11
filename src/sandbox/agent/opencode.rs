@@ -1,5 +1,7 @@
 use std::fs;
 
+use regex::Regex;
+
 use crate::config;
 use crate::sandbox::provider::SandboxProvider;
 use super::provider::AgentProvider;
@@ -28,11 +30,19 @@ impl AgentProvider for OpenCodeAgent {
                 Err(_) => return,
             };
 
-            // Mirror into a temp dir so we can filter if needed in the future
+            // Mirror into a temp dir so we can rewrite config before upload
             let tmp_opencode = tmpdir.path().join("opencode");
             if fs::create_dir_all(&tmp_opencode).is_ok() {
-                // Copy the whole directory
                 copy_dir(&opencode_config_dir, &tmp_opencode);
+
+                // Rewrite opencode.json to route through the inference.local
+                // gateway proxy instead of calling Vertex AI directly.  The
+                // host config typically uses "vertex/..." models which require
+                // ADC credentials we don't have inside the sandbox.  Switching
+                // the provider to "anthropic" with baseURL=inference.local lets
+                // the gateway handle Vertex AI auth transparently.
+                rewrite_config_for_sandbox(&tmp_opencode.join("opencode.json"));
+
                 sandbox.upload_silent(
                     sandbox_name,
                     &tmp_opencode.to_string_lossy(),
@@ -122,6 +132,45 @@ Use `opencode --continue` (or `-c`) to resume the last session after a sandbox r
 "
         .to_string()
     }
+}
+
+/// Rewrite opencode.json so it works inside the sandbox without credentials.
+///
+/// 1. Replace "vertex/..." model references with "anthropic/..." so OpenCode
+///    uses the Anthropic provider instead of Vertex AI directly.
+/// 2. Inject an `anthropic` provider block with `baseURL` pointing to the
+///    inference.local gateway proxy (which handles Vertex AI auth).
+fn rewrite_config_for_sandbox(config_path: &std::path::Path) {
+    let Ok(content) = fs::read_to_string(config_path) else {
+        return;
+    };
+
+    // Replace "vertex/" model prefix with "anthropic/"
+    let re = Regex::new(r#""vertex/"#).unwrap();
+    let mut rewritten = re.replace_all(&content, r#""anthropic/"#).to_string();
+
+    // Inject the anthropic provider block with inference.local baseURL.
+    // If a "provider" key already exists, insert inside it; otherwise add one.
+    if rewritten.contains(r#""provider""#) {
+        // Insert anthropic config at the start of the provider object
+        let re_provider = Regex::new(r#""provider"\s*:\s*\{"#).unwrap();
+        rewritten = re_provider
+            .replace(
+                &rewritten,
+                r#""provider":{"anthropic":{"options":{"baseURL":"https://inference.local"}},"#,
+            )
+            .to_string();
+    } else {
+        // No provider block — add one before the closing brace
+        if let Some(pos) = rewritten.rfind('}') {
+            rewritten.insert_str(
+                pos,
+                r#","provider":{"anthropic":{"options":{"baseURL":"https://inference.local"}}}"#,
+            );
+        }
+    }
+
+    let _ = fs::write(config_path, rewritten);
 }
 
 /// Recursively copy a directory tree (best-effort).
