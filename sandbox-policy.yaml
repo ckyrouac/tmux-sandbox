@@ -29,6 +29,11 @@ network_policies:
   claude_code:
     name: claude-code
     endpoints:
+      - host: inference.local
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: full
       - host: api.anthropic.com
         port: 443
         protocol: rest
