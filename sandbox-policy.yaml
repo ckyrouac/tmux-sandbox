@@ -64,6 +64,11 @@ network_policies:
         protocol: rest
         enforcement: enforce
         access: read-write
+      - host: models.dev
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
       - host: registry.npmjs.org
         port: 443
         protocol: rest
