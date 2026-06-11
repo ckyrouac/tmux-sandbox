@@ -81,7 +81,7 @@ network_policies:
         access: read-write
     binaries:
       - path: /usr/local/bin/claude
-      - path: /usr/bin/opencode
+      - path: /usr/local/bin/opencode
       - path: /usr/bin/node
       - path: /usr/bin/node-22
   github_rest_api:
