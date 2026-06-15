@@ -203,3 +203,291 @@ network_policies:
       - path: /usr/local/bin/claude
       - path: /usr/bin/node
       - path: /usr/bin/node-22
+  programming_docs:
+    name: programming-docs
+    # Read-only access to common programming documentation sites.
+    # Allows AI agents running inside the sandbox to fetch language references,
+    # API docs, RFCs, and specs without needing unrestricted internet access.
+    endpoints:
+      # Rust
+      - host: doc.rust-lang.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: docs.rs
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: crates.io
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      # Go
+      - host: go.dev
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: pkg.go.dev
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      # Linux / POSIX
+      - host: man7.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: kernel.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: docs.kernel.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: man.openbsd.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: pubs.opengroup.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      # Python
+      - host: docs.python.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: pypi.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: packaging.python.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      # JavaScript / TypeScript / Node / Deno / Bun
+      - host: nodejs.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: deno.land
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: bun.sh
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: www.typescriptlang.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: docs.npmjs.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: tc39.es
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      # Web / MDN / W3C
+      - host: developer.mozilla.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: www.w3.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      # C / C++
+      - host: en.cppreference.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: www.cplusplus.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      # Aggregated / cross-language docs
+      - host: devdocs.io
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      # Standards and RFCs
+      - host: tools.ietf.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: datatracker.ietf.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: www.rfc-editor.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: json-schema.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: semver.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: yaml.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: toml.io
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      # API / RPC specs
+      - host: swagger.io
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: spec.openapis.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: graphql.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: protobuf.dev
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: grpc.io
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      # Databases
+      - host: www.sqlite.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: www.postgresql.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: dev.mysql.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: redis.io
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      # Cloud / infrastructure docs
+      - host: docs.docker.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: kubernetes.io
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: docs.ansible.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: docs.aws.amazon.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: cloud.google.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: learn.microsoft.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      # GitHub (read-only: docs, public repo browsing, raw content)
+      - host: docs.github.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: github.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow:
+              method: GET
+              path: /**
+      # Nix / NixOS
+      - host: nixos.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: nixos.wiki
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: search.nixos.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      # opencode docs
+      - host: opencode.ai
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+    binaries:
+      - path: /usr/local/bin/opencode
+      - path: /usr/bin/node
+      - path: /usr/bin/node-22
