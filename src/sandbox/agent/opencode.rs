@@ -140,6 +140,9 @@ Use `opencode --continue` (or `-c`) to resume the last session after a sandbox r
 ///    uses the Anthropic provider instead of Vertex AI directly.
 /// 2. Inject an `anthropic` provider block with `baseURL` pointing to the
 ///    inference.local gateway proxy (which handles Vertex AI auth).
+///    The baseURL must include `/v1` because the Anthropic SDK in opencode
+///    appends `/messages` directly — the gateway router only matches
+///    `/v1/messages`.
 fn rewrite_config_for_sandbox(config_path: &std::path::Path) {
     let Ok(content) = fs::read_to_string(config_path) else {
         return;
@@ -162,7 +165,7 @@ fn rewrite_config_for_sandbox(config_path: &std::path::Path) {
         rewritten = re_provider
             .replace(
                 &rewritten,
-                r#""provider":{"anthropic":{"options":{"baseURL":"https://inference.local"}},"#,
+                r#""provider":{"anthropic":{"options":{"baseURL":"https://inference.local/v1"}},"#,
             )
             .to_string();
     } else {
@@ -170,7 +173,7 @@ fn rewrite_config_for_sandbox(config_path: &std::path::Path) {
         if let Some(pos) = rewritten.rfind('}') {
             rewritten.insert_str(
                 pos,
-                r#","provider":{"anthropic":{"options":{"baseURL":"https://inference.local"}}}"#,
+                r#","provider":{"anthropic":{"options":{"baseURL":"https://inference.local/v1"}}}"#,
             );
         }
     }
