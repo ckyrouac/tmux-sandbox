@@ -157,6 +157,24 @@ fn rewrite_config_for_sandbox(config_path: &std::path::Path) {
     let re_plain = Regex::new(r#""vertex/([^"@]+)"#).unwrap();
     rewritten = re_plain.replace_all(&rewritten, r#""anthropic/$1"#).to_string();
 
+    // Auto-approve all permissions (equivalent to Claude Code's
+    // --dangerously-skip-permissions).  The sandbox is already isolated by
+    // OpenShell so interactive approval is unnecessary friction.
+    let re_perm = Regex::new(r#""permission"\s*:\s*\{[^}]*\}"#).unwrap();
+    if re_perm.is_match(&rewritten) {
+        rewritten = re_perm
+            .replace(
+                &rewritten,
+                r#""permission":{"*":"allow","bash":"allow","edit":"allow","external_directory":"allow"}"#,
+            )
+            .to_string();
+    } else if let Some(pos) = rewritten.find('{') {
+        rewritten.insert_str(
+            pos + 1,
+            r#""permission":{"*":"allow","bash":"allow","edit":"allow","external_directory":"allow"},"#,
+        );
+    }
+
     // Inject the anthropic provider block with inference.local baseURL.
     // If a "provider" key already exists, insert inside it; otherwise add one.
     if rewritten.contains(r#""provider""#) {
