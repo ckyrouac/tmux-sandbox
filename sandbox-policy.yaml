@@ -110,8 +110,10 @@ network_policies:
     endpoints:
       - host: index.crates.io
         port: 443
+        tls: skip
       - host: static.crates.io
         port: 443
+        tls: skip
     binaries:
       - path: /usr/bin/cargo
   fedora_packages:
