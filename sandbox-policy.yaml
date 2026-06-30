@@ -161,6 +161,8 @@ network_policies:
       - path: /usr/bin/dnf5
       - path: /usr/bin/rpm
       - path: /usr/bin/curl
+      # podman build runs rpm-ostree inside containers; traffic appears as podman
+      - path: /usr/bin/podman
   github_ssh_over_https:
     name: github-ssh-over-https
     endpoints:
