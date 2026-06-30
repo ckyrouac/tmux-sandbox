@@ -131,11 +131,32 @@ network_policies:
         port: 443
       - host: dl.fedoraproject.org
         port: 443
+      - host: kojipkgs.fedoraproject.org
+        port: 443
     binaries:
       - path: /usr/bin/dnf
       - path: /usr/bin/dnf5
       - path: /usr/bin/rpm
       - path: /usr/libexec/libdnf5/distribution-synchronization
+      - path: /usr/bin/curl
+  centos_packages:
+    name: centos-packages
+    # CentOS Stream package mirrors, Koji build system (ostree RPMs),
+    # ISO mirrors (Anaconda boot ISO), and compose repos used by bootc tests.
+    endpoints:
+      - host: "*.centos.org"
+        port: 443
+      - host: centos.org
+        port: 443
+      - host: "*.centos.org"
+        port: 80
+      - host: centos.org
+        port: 80
+    binaries:
+      - path: /usr/bin/dnf
+      - path: /usr/bin/dnf5
+      - path: /usr/bin/rpm
+      - path: /usr/bin/curl
   github_ssh_over_https:
     name: github-ssh-over-https
     endpoints:
@@ -152,6 +173,17 @@ network_policies:
               path: /**/git-upload-pack
     binaries:
       - path: /usr/bin/git
+  github_releases:
+    name: github-releases
+    # curl downloads release artifacts (e.g. nushell binary) from GitHub
+    # Releases; actual asset blobs are served from objects.githubusercontent.com.
+    endpoints:
+      - host: github.com
+        port: 443
+      - host: objects.githubusercontent.com
+        port: 443
+    binaries:
+      - path: /usr/bin/curl
   service_gator:
     name: service-gator
     endpoints:
@@ -183,11 +215,17 @@ network_policies:
         port: 443
       - host: pkg-containers.githubusercontent.com
         port: 443
+      - host: registry.access.redhat.com
+        port: 443
+      - host: "*.access.redhat.com"
+        port: 443
     binaries:
       - path: /usr/bin/podman
       - path: /usr/bin/crun
       - path: /usr/bin/conmon
       - path: /usr/bin/curl
+      - path: /usr/bin/skopeo
+      - path: /usr/bin/bootc
   atlassian_rovo_mcp:
     name: atlassian-rovo-mcp
     endpoints:
