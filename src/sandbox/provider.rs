@@ -51,6 +51,9 @@ pub trait SandboxProvider {
     /// Run a command inside the sandbox silently.
     fn run_cmd_silent(&self, name: &str, cmd: &str);
 
+    /// Run a command inside the sandbox and return its stdout, or None on failure.
+    fn run_cmd_output(&self, name: &str, cmd: &str) -> Option<String>;
+
     /// Check if a directory exists inside the sandbox.
     fn test_dir(&self, name: &str, path: &str) -> bool;
 

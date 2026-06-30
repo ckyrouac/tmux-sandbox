@@ -81,6 +81,12 @@ _tmux_sandbox_complete() {
         return
     fi
 
+    # 'pull' flags after sandbox name
+    if [[ ${words[1]} == "pull" && ${cword} -ge 3 ]]; then
+        COMPREPLY=($(compgen -W "--project" -- "${cur}"))
+        return
+    fi
+
     # 'delete' flag
     if [[ ${words[1]} == "delete" && ${cword} -ge 2 ]]; then
         COMPREPLY=($(compgen -W "--purge" -- "${cur}"))
@@ -126,8 +132,15 @@ _tmux_sandbox() {
     purgeable_names=(${(f)"$(tmux-sandbox --complete-purgeable 2>/dev/null)"})
 
     case $subcmd in
-        add|pull|save|recreate)
+        add|save|recreate)
             (( CURRENT == 3 )) && compadd -a sandbox_names
+            ;;
+        pull)
+            if (( CURRENT == 3 )); then
+                compadd -a sandbox_names
+            else
+                compadd -- --project
+            fi
             ;;
         delete)
             case $CURRENT in
@@ -198,6 +211,10 @@ complete -c tmux-sandbox \
 # delete --purge flag
 complete -c tmux-sandbox -n '__fish_seen_subcommand_from delete' \
     -l purge -d 'Delete sandbox and purge saved session state'
+
+# pull --project flag
+complete -c tmux-sandbox -n '__fish_seen_subcommand_from pull' \
+    -l project -d 'Only pull changes from this project (repeatable)'
 
 # completions shell argument
 complete -c tmux-sandbox -n '__fish_seen_subcommand_from completions' \

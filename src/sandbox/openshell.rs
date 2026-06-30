@@ -183,6 +183,17 @@ impl SandboxProvider for OpenShellProvider {
             .output();
     }
 
+    fn run_cmd_output(&self, name: &str, cmd: &str) -> Option<String> {
+        Command::new("ssh")
+            .args(ssh_args(name))
+            .arg(cmd)
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    }
+
     fn test_dir(&self, name: &str, path: &str) -> bool {
         Command::new("ssh")
             .args(ssh_args(name))

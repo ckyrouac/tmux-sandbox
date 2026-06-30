@@ -10,20 +10,57 @@ use crate::sandbox::{metadata, provider};
 pub fn cmd_pull(args: &[String]) -> anyhow::Result<()> {
     let name = args.first().map(|s| s.as_str()).unwrap_or("");
     if name.is_empty() {
-        bail!("usage: tmux-sandbox pull <name>");
+        bail!("usage: tmux-sandbox pull <name> [--project <project>]...");
     }
     validate_name(name)?;
+
+    // Parse --project flags from the remaining args
+    let mut filter_projects: Vec<String> = Vec::new();
+    let mut i = 1;
+    while i < args.len() {
+        if args[i] == "--project" {
+            i += 1;
+            if i >= args.len() {
+                bail!("--project requires an argument");
+            }
+            filter_projects.push(args[i].clone());
+        } else {
+            bail!("unknown argument: {}", args[i]);
+        }
+        i += 1;
+    }
 
     let sandbox_dir = metadata::sandbox_dir(name);
     if !sandbox_dir.is_dir() {
         bail!("sandbox '{}' does not exist", name);
     }
 
-    let projects = metadata::read_projects(name);
-    if projects.is_empty() {
+    let all_projects = metadata::read_projects(name);
+    if all_projects.is_empty() {
         println!("No projects found in sandbox '{}'.", name);
         return Ok(());
     }
+
+    // If --project was specified, validate each requested project exists in the sandbox
+    if !filter_projects.is_empty() {
+        for p in &filter_projects {
+            if !all_projects.contains(p) {
+                bail!(
+                    "project '{}' is not in sandbox '{}'. Available: {}",
+                    p,
+                    name,
+                    all_projects.join(", ")
+                );
+            }
+        }
+    }
+
+    // Determine the set of projects to consider
+    let projects: Vec<String> = if filter_projects.is_empty() {
+        all_projects
+    } else {
+        filter_projects
+    };
 
     // Create provider from stored type
     let sandbox_type = metadata::read_type(name);
@@ -51,12 +88,29 @@ pub fn cmd_pull(args: &[String]) -> anyhow::Result<()> {
             continue;
         }
 
+        let host_str = host_project.to_string_lossy().to_string();
+
+        // Check sandbox HEAD via SSH before downloading
+        let sandbox_path = format!("{}/{}", config::SANDBOX_MOUNT, project);
+        let sandbox_head_pre = prov.run_cmd_output(
+            name,
+            &format!("git -C {} rev-parse HEAD 2>/dev/null", sandbox_path),
+        );
+        let host_head_pre = git_rev_parse(&host_str, "HEAD");
+
+        if let (Some(ref sb), Some(ref hh)) = (&sandbox_head_pre, &host_head_pre) {
+            if sb == hh {
+                println!("[{}] No new commits, skipping download.", project);
+                continue;
+            }
+        }
+
         // Download project from sandbox
         println!("Downloading {} from sandbox...", project);
         let download_dest = tmpdir.path().join(project);
         if !prov.download(
             name,
-            &format!("{}/{}", config::SANDBOX_MOUNT, project),
+            &sandbox_path,
             &download_dest.to_string_lossy(),
         ) {
             eprintln!("Warning: failed to download {}, skipping", project);
@@ -69,7 +123,6 @@ pub fn cmd_pull(args: &[String]) -> anyhow::Result<()> {
         }
 
         let remote_name = format!("openshell-{}", name);
-        let host_str = host_project.to_string_lossy().to_string();
         let dl_str = download_dest.to_string_lossy().to_string();
 
         // Add git remote pointing to the downloaded copy
