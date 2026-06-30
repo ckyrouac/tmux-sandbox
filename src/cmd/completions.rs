@@ -45,6 +45,18 @@ pub fn print_purgeable_names() {
     }
 }
 
+/// Print project names for a given sandbox (for `pull --project` completion).
+/// Called as: tmux-sandbox --complete-projects <sandbox-name>
+pub fn print_project_names(sandbox_name: &str) {
+    if sandbox_name.is_empty() {
+        return;
+    }
+    let projects = crate::sandbox::metadata::read_projects(sandbox_name);
+    for project in projects {
+        println!("{}", project);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Bash
 // ---------------------------------------------------------------------------
@@ -83,6 +95,13 @@ _tmux_sandbox_complete() {
 
     # 'pull' flags after sandbox name
     if [[ ${words[1]} == "pull" && ${cword} -ge 3 ]]; then
+        # After --project, complete project names from that sandbox
+        if [[ ${prev} == "--project" ]]; then
+            local projects
+            projects=$(tmux-sandbox --complete-projects "${words[2]}" 2>/dev/null)
+            COMPREPLY=($(compgen -W "${projects}" -- "${cur}"))
+            return
+        fi
         COMPREPLY=($(compgen -W "--project" -- "${cur}"))
         return
     fi
@@ -138,6 +157,10 @@ _tmux_sandbox() {
         pull)
             if (( CURRENT == 3 )); then
                 compadd -a sandbox_names
+            elif [[ $words[CURRENT-1] == "--project" ]]; then
+                local -a project_names
+                project_names=(${(f)"$(tmux-sandbox --complete-projects $words[3] 2>/dev/null)"})
+                compadd -a project_names
             else
                 compadd -- --project
             fi
@@ -179,6 +202,15 @@ function __fish_tmux_sandbox_purgeable
     tmux-sandbox --complete-purgeable 2>/dev/null
 end
 
+# Helper: emit project names for the sandbox given as the third token on the line
+function __fish_tmux_sandbox_projects
+    set -l tokens (commandline -opc)
+    # tokens[1]=tmux-sandbox tokens[2]=pull tokens[3]=<sandbox-name>
+    if set -q tokens[3]
+        tmux-sandbox --complete-projects $tokens[3] 2>/dev/null
+    end
+end
+
 # Subcommands that take a sandbox name as their first argument
 set -l name_cmds add pull delete save recreate
 
@@ -212,9 +244,10 @@ complete -c tmux-sandbox \
 complete -c tmux-sandbox -n '__fish_seen_subcommand_from delete' \
     -l purge -d 'Delete sandbox and purge saved session state'
 
-# pull --project flag
+# pull --project flag (requires argument; complete project names from the sandbox)
 complete -c tmux-sandbox -n '__fish_seen_subcommand_from pull' \
-    -l project -d 'Only pull changes from this project (repeatable)'
+    -l project -r -d 'Only pull changes from this project (repeatable)' \
+    -a '(__fish_tmux_sandbox_projects)'
 
 # completions shell argument
 complete -c tmux-sandbox -n '__fish_seen_subcommand_from completions' \

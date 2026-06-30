@@ -46,6 +46,13 @@ fn main() {
             cmd::completions::print_purgeable_names();
             process::exit(0);
         }
+        // Internal hook for pull --project completion: lists projects in a sandbox.
+        // Called as: tmux-sandbox --complete-projects <sandbox-name>
+        Some("--complete-projects") => {
+            let sandbox_name = args.get(1).map(|s| s.as_str()).unwrap_or("");
+            cmd::completions::print_project_names(sandbox_name);
+            process::exit(0);
+        }
         Some("add") => cmd::add::cmd_add(&args[1..]),
         Some("pull") => cmd::pull::cmd_pull(&args[1..]),
         Some("delete") => cmd::delete::cmd_delete(&args[1..]),
