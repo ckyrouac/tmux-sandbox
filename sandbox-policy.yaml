@@ -146,9 +146,13 @@ network_policies:
     endpoints:
       - host: "*.centos.org"
         port: 443
+      - host: "*.stream.centos.org"
+        port: 443
       - host: centos.org
         port: 443
       - host: "*.centos.org"
+        port: 80
+      - host: "*.stream.centos.org"
         port: 80
       - host: centos.org
         port: 80
