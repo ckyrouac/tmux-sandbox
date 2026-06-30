@@ -139,30 +139,33 @@ network_policies:
       - path: /usr/bin/rpm
       - path: /usr/libexec/libdnf5/distribution-synchronization
       - path: /usr/bin/curl
-  centos_packages:
-    name: centos-packages
-    # CentOS Stream package mirrors, Koji build system (ostree RPMs),
-    # ISO mirrors (Anaconda boot ISO), and compose repos used by bootc tests.
-    endpoints:
-      - host: "*.centos.org"
-        port: 443
-      - host: "*.stream.centos.org"
-        port: 443
-      - host: centos.org
-        port: 443
-      - host: "*.centos.org"
-        port: 80
-      - host: "*.stream.centos.org"
-        port: 80
-      - host: centos.org
-        port: 80
-    binaries:
-      - path: /usr/bin/dnf
-      - path: /usr/bin/dnf5
-      - path: /usr/bin/rpm
-      - path: /usr/bin/curl
-      # podman build runs rpm-ostree inside containers; traffic appears as podman
-      - path: /usr/bin/podman
+   centos_packages:
+     name: centos-packages
+     # CentOS Stream package mirrors, Koji build system (ostree RPMs),
+     # ISO mirrors (Anaconda boot ISO), and compose repos used by bootc tests.
+     endpoints:
+       - host: "*.centos.org"
+         port: 443
+       - host: "*.stream.centos.org"
+         port: 443
+       - host: centos.org
+         port: 443
+       - host: "*.centos.org"
+         port: 80
+       - host: "*.stream.centos.org"
+         port: 80
+       - host: centos.org
+         port: 80
+     binaries:
+       - path: /usr/bin/dnf
+       - path: /usr/bin/dnf5
+       - path: /usr/bin/rpm
+       - path: /usr/bin/curl
+       - path: /usr/bin/podman
+       # pasta / pasta.avx2 provides rootless container networking; TCP connections
+       # from inside podman-build containers appear as /usr/bin/pasta.avx2 to the proxy.
+       - path: /usr/bin/pasta
+       - path: /usr/bin/pasta.avx2
   github_ssh_over_https:
     name: github-ssh-over-https
     endpoints:
