@@ -176,7 +176,7 @@ network_policies:
         tls: skip
     binaries:
       - path: /usr/bin/ssh
-      - path: /usr/bin/nc
+      - path: /usr/bin/ncat
   github_ssh_over_https:
     name: github-ssh-over-https
     endpoints:
