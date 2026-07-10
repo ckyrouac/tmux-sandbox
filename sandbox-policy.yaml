@@ -173,8 +173,10 @@ network_policies:
     endpoints:
       - host: lenovo-sr650v2-02.khw.eng.bos2.dc.redhat.com
         port: 22
+        tls: skip
     binaries:
       - path: /usr/bin/ssh
+      - path: /usr/bin/nc
   github_ssh_over_https:
     name: github-ssh-over-https
     endpoints:
