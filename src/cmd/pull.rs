@@ -106,14 +106,12 @@ pub fn cmd_pull(args: &[String]) -> anyhow::Result<()> {
         }
 
         // Download project from sandbox
-        // openshell download places source inside destination (like cp),
-        // so download to tmpdir to create tmpdir/project/
         println!("Downloading {} from sandbox...", project);
         let download_dest = tmpdir.path().join(project);
         if !prov.download(
             name,
             &sandbox_path,
-            &tmpdir.path().to_string_lossy(),
+            &download_dest.to_string_lossy(),
         ) {
             eprintln!("Warning: failed to download {}, skipping", project);
             continue;
