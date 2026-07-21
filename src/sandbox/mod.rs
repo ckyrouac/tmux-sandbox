@@ -6,3 +6,4 @@ pub mod session_state;
 pub mod projects;
 pub mod metadata;
 pub mod agent;
+pub mod core;

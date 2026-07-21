@@ -18,6 +18,7 @@ Usage:
   tmux-sandbox saveall               Save agent session state for all running sandboxes
   tmux-sandbox recreate <name>       Delete + recreate, preserving agent session
   tmux-sandbox list                  List existing sandboxes
+  tmux-sandbox ui                    Open interactive TUI dashboard
   tmux-sandbox completions <shell>   Print shell completion script (bash, zsh, fish)
 
 Create options:
@@ -61,6 +62,7 @@ fn main() {
         Some("saveall") => cmd::saveall::cmd_saveall(),
         Some("recreate") => cmd::recreate::cmd_recreate(&args[1..]),
         Some("list") => cmd::list::cmd_list(),
+        Some("ui") => cmd::ui::cmd_ui(),
         Some("completions") => cmd::completions::cmd_completions(&args[1..]),
         _ => cmd::create::cmd_create(&args),
     };
