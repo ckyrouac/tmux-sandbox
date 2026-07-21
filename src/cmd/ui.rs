@@ -309,6 +309,18 @@ impl App {
     }
 }
 
+// ── Helpers (rendering) ───────────────────────────────────────────────────────
+
+/// Truncate a string to `max` visible chars, appending "..." if truncated.
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() > max {
+        let cut = s.char_indices().nth(max - 3).map(|(i, _)| i).unwrap_or(s.len());
+        format!("{}...", &s[..cut])
+    } else {
+        s.to_string()
+    }
+}
+
 // ── Rendering ─────────────────────────────────────────────────────────────────
 
 fn render(f: &mut Frame, app: &mut App) {
@@ -333,9 +345,6 @@ fn render_dashboard(f: &mut Frame, app: &mut App) {
     // Title bar
     let title = Paragraph::new(Line::from(vec![
         Span::styled(" Sandboxes", Style::default().add_modifier(Modifier::BOLD)),
-        Span::raw("  "),
-        Span::styled("r", Style::default().fg(Color::DarkGray)),
-        Span::styled(" refresh", Style::default().fg(Color::DarkGray)),
     ]))
     .style(Style::default().bg(Color::DarkGray).fg(Color::White));
     f.render_widget(title, chunks[0]);
@@ -365,7 +374,7 @@ fn render_dashboard(f: &mut Frame, app: &mut App) {
 
                 let line = Line::from(vec![
                     Span::styled(
-                        format!(" {:<20}", s.name),
+                        format!(" {:<32}", truncate(&s.name, 31)),
                         Style::default().add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(format!("{:<12}", s.provider_status), prov_style),
@@ -397,7 +406,7 @@ fn render_dashboard(f: &mut Frame, app: &mut App) {
 
         let header = Paragraph::new(Line::from(vec![
             Span::styled(
-                format!(" {:<20}", "NAME"),
+                format!(" {:<32}", "NAME"),
                 Style::default()
                     .fg(Color::White)
                     .add_modifier(Modifier::BOLD),
@@ -442,11 +451,13 @@ fn render_dashboard(f: &mut Frame, app: &mut App) {
 
     // Help bar
     let help = Paragraph::new(Line::from(vec![
-        Span::styled(" ↑↓ navigate", Style::default().fg(Color::DarkGray)),
+        Span::styled(" ↑↓/jk navigate", Style::default().fg(Color::DarkGray)),
         Span::styled("  enter switch", Style::default().fg(Color::DarkGray)),
         Span::styled("  n new", Style::default().fg(Color::Green)),
         Span::styled("  d delete", Style::default().fg(Color::Red)),
+        Span::styled("  r recreate", Style::default().fg(Color::Yellow)),
         Span::styled("  s save", Style::default().fg(Color::DarkGray)),
+        Span::styled("  R refresh", Style::default().fg(Color::DarkGray)),
         Span::styled("  q quit", Style::default().fg(Color::DarkGray)),
     ]))
     .style(Style::default().bg(Color::DarkGray));
@@ -789,6 +800,13 @@ fn handle_dashboard_key(app: &mut App, key: KeyCode, mods: KeyModifiers) -> Opti
             }
         }
         KeyCode::Char('r') => {
+            if let Some(sb) = app.selected_sandbox() {
+                let args = vec![sb.name.clone()];
+                let _ = crate::cmd::recreate::cmd_recreate(&args);
+                app.refresh_sandboxes();
+            }
+        }
+        KeyCode::Char('R') => {
             app.refresh_sandboxes();
         }
         _ => {}
