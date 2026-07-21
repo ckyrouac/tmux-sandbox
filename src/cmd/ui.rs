@@ -19,7 +19,7 @@ use ratatui::{
 };
 
 use crate::name::{tmux_session, validate_name};
-use crate::sandbox::{agent, core, metadata, provider, tmux};
+use crate::sandbox::{agent, core, metadata, provider, pull, tmux};
 
 // ── Data ─────────────────────────────────────────────────────────────────────
 
@@ -67,6 +67,22 @@ enum Screen {
     Dashboard,
     Create,
     Output,
+    Pull,
+}
+
+/// Sub-state for the Pull screen.
+#[derive(Debug, PartialEq)]
+enum PullPhase {
+    /// Downloading project + computing diff in a background thread.
+    Loading,
+    /// Info ready — showing commits + diff stat, waiting for action key.
+    Review,
+    /// Running the chosen git operation in a background thread.
+    Applying,
+    /// A git conflict occurred; message is displayed. Press Esc to continue.
+    Conflict(String),
+    /// All projects processed.
+    Done,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -124,6 +140,23 @@ struct App {
     output_done: bool,
     output_error: Option<String>,
     output_session: String,
+
+    // Pull screen
+    pull_sandbox: String,
+    pull_projects: Vec<String>,
+    pull_project_idx: usize,
+    pull_phase: PullPhase,
+    pull_log: Vec<String>,
+    /// Receives log lines from background prepare/apply threads.
+    pull_log_rx: Option<mpsc::Receiver<String>>,
+    /// Receives the prepared ProjectPullInfo (or None = skip) from the prepare thread.
+    pull_info_rx: Option<mpsc::Receiver<anyhow::Result<Option<pull::ProjectPullInfo>>>>,
+    /// Receives the PullActionResult from the apply thread.
+    pull_apply_rx: Option<mpsc::Receiver<pull::PullActionResult>>,
+    /// Current project info, held between Review and apply.
+    pull_current_info: Option<pull::ProjectPullInfo>,
+    /// Temp directory kept alive for the whole pull session.
+    pull_tmpdir: Option<tempfile::TempDir>,
 }
 
 impl App {
@@ -170,6 +203,16 @@ impl App {
             output_done: false,
             output_error: None,
             output_session: String::new(),
+            pull_sandbox: String::new(),
+            pull_projects: Vec::new(),
+            pull_project_idx: 0,
+            pull_phase: PullPhase::Done,
+            pull_log: Vec::new(),
+            pull_log_rx: None,
+            pull_info_rx: None,
+            pull_apply_rx: None,
+            pull_current_info: None,
+            pull_tmpdir: None,
         }
     }
 
@@ -307,6 +350,172 @@ impl App {
 
         None
     }
+
+    // ── Pull screen methods ───────────────────────────────────────────────────
+
+    /// Enter the Pull screen for a given sandbox, starting with the first project.
+    fn open_pull_screen(&mut self, sandbox_name: &str) {
+        let projects = metadata::read_projects(sandbox_name);
+        if projects.is_empty() {
+            return;
+        }
+        self.pull_sandbox = sandbox_name.to_string();
+        self.pull_projects = projects;
+        self.pull_project_idx = 0;
+        self.pull_log = Vec::new();
+        self.pull_log_rx = None;
+        self.pull_info_rx = None;
+        self.pull_apply_rx = None;
+        self.pull_current_info = None;
+        self.pull_tmpdir = tempfile::tempdir().ok();
+        self.screen = Screen::Pull;
+        self.start_pull_prepare();
+    }
+
+    /// Spawn a background thread to prepare (download + diff) the current project.
+    fn start_pull_prepare(&mut self) {
+        self.pull_phase = PullPhase::Loading;
+        self.pull_log.clear();
+
+        let sandbox_name = self.pull_sandbox.clone();
+        let project = match self.pull_projects.get(self.pull_project_idx) {
+            Some(p) => p.clone(),
+            None => {
+                self.pull_phase = PullPhase::Done;
+                return;
+            }
+        };
+        let tmpdir_path = match &self.pull_tmpdir {
+            Some(d) => d.path().to_path_buf(),
+            None => {
+                self.pull_phase = PullPhase::Done;
+                return;
+            }
+        };
+
+        let (log_tx, log_rx) = mpsc::channel::<String>();
+        let (info_tx, info_rx) =
+            mpsc::channel::<anyhow::Result<Option<pull::ProjectPullInfo>>>();
+
+        thread::spawn(move || {
+            let sandbox_type = metadata::read_type(&sandbox_name);
+            let result = provider::create_provider(&sandbox_type).and_then(|prov| {
+                pull::prepare_project(
+                    &*prov,
+                    &sandbox_name,
+                    &project,
+                    &tmpdir_path,
+                    |msg| { let _ = log_tx.send(msg.to_string()); },
+                )
+            });
+            let _ = info_tx.send(result);
+        });
+
+        self.pull_log_rx = Some(log_rx);
+        self.pull_info_rx = Some(info_rx);
+        self.pull_apply_rx = None;
+    }
+
+    /// Spawn a background thread to apply the chosen action to the current project.
+    fn start_pull_apply(&mut self, action: pull::PullAction) {
+        self.pull_phase = PullPhase::Applying;
+        self.pull_log.clear();
+
+        // Take ownership of the info (we'll put it back if needed for cleanup).
+        let info = match self.pull_current_info.take() {
+            Some(i) => i,
+            None => {
+                self.advance_pull_project();
+                return;
+            }
+        };
+
+        let (log_tx, log_rx) = mpsc::channel::<String>();
+        let (apply_tx, apply_rx) = mpsc::channel::<pull::PullActionResult>();
+
+        thread::spawn(move || {
+            let result = pull::apply_action(&info, action, |msg| {
+                let _ = log_tx.send(msg.to_string());
+            });
+            pull::cleanup_project(&info);
+            let _ = apply_tx.send(result);
+        });
+
+        self.pull_log_rx = Some(log_rx);
+        self.pull_apply_rx = Some(apply_rx);
+        self.pull_info_rx = None;
+    }
+
+    /// Move to the next project, or Done if all processed.
+    fn advance_pull_project(&mut self) {
+        self.pull_project_idx += 1;
+        if self.pull_project_idx >= self.pull_projects.len() {
+            self.pull_phase = PullPhase::Done;
+        } else {
+            self.start_pull_prepare();
+        }
+    }
+
+    /// Drain channel messages and react to thread completion.
+    /// Call every event-loop tick when on the Pull screen.
+    fn poll_pull(&mut self) {
+        // Drain log lines (used in Loading and Applying phases)
+        if let Some(rx) = &self.pull_log_rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(line) => self.pull_log.push(line),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => break,
+                }
+            }
+        }
+
+        // Check prepare completion (Loading phase)
+        if self.pull_phase == PullPhase::Loading {
+            if let Some(rx) = &self.pull_info_rx {
+                match rx.try_recv() {
+                    Ok(Ok(Some(info))) => {
+                        self.pull_current_info = Some(info);
+                        self.pull_phase = PullPhase::Review;
+                    }
+                    Ok(Ok(None)) => {
+                        // No changes for this project — skip automatically
+                        self.advance_pull_project();
+                    }
+                    Ok(Err(e)) => {
+                        self.pull_log.push(format!("Error: {}", e));
+                        self.advance_pull_project();
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.advance_pull_project();
+                    }
+                }
+            }
+        }
+
+        // Check apply completion (Applying phase)
+        if self.pull_phase == PullPhase::Applying {
+            if let Some(rx) = &self.pull_apply_rx {
+                match rx.try_recv() {
+                    Ok(pull::PullActionResult::Ok) => {
+                        self.advance_pull_project();
+                    }
+                    Ok(pull::PullActionResult::Conflict(msg)) => {
+                        self.pull_phase = PullPhase::Conflict(msg);
+                    }
+                    Ok(pull::PullActionResult::Error(e)) => {
+                        self.pull_log.push(format!("Error: {}", e));
+                        self.advance_pull_project();
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.advance_pull_project();
+                    }
+                }
+            }
+        }
+    }
 }
 
 // ── Helpers (rendering) ───────────────────────────────────────────────────────
@@ -328,6 +537,7 @@ fn render(f: &mut Frame, app: &mut App) {
         Screen::Dashboard => render_dashboard(f, app),
         Screen::Create => render_create(f, app),
         Screen::Output => render_output(f, app),
+        Screen::Pull => render_pull(f, app),
     }
 }
 
@@ -454,6 +664,7 @@ fn render_dashboard(f: &mut Frame, app: &mut App) {
         Span::styled(" ↑↓/jk navigate", Style::default().fg(Color::DarkGray)),
         Span::styled("  enter switch", Style::default().fg(Color::DarkGray)),
         Span::styled("  n new", Style::default().fg(Color::Green)),
+        Span::styled("  p pull", Style::default().fg(Color::Cyan)),
         Span::styled("  d delete", Style::default().fg(Color::Red)),
         Span::styled("  r recreate", Style::default().fg(Color::Yellow)),
         Span::styled("  s save", Style::default().fg(Color::DarkGray)),
@@ -733,6 +944,229 @@ fn render_output(f: &mut Frame, app: &App) {
 
 // ── Event handling ─────────────────────────────────────────────────────────────
 
+fn render_pull(f: &mut Frame, app: &App) {
+    let area = f.area();
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1), // title bar
+            Constraint::Min(0),    // body
+            Constraint::Length(1), // help bar
+        ])
+        .split(area);
+
+    let total = app.pull_projects.len();
+    let idx = app.pull_project_idx.min(total.saturating_sub(1));
+    let current_project = app.pull_projects.get(idx).map(|s| s.as_str()).unwrap_or("");
+
+    // Title bar
+    let phase_label = match &app.pull_phase {
+        PullPhase::Loading => "Loading...",
+        PullPhase::Review => "Review",
+        PullPhase::Applying => "Applying...",
+        PullPhase::Conflict(_) => "CONFLICT",
+        PullPhase::Done => "Done",
+    };
+    let title_text = if app.pull_phase == PullPhase::Done {
+        format!(" Pull: {}", app.pull_sandbox)
+    } else {
+        format!(
+            " Pull: {}  [{}/{}] {}",
+            app.pull_sandbox,
+            idx + 1,
+            total,
+            current_project,
+        )
+    };
+    let phase_style = match &app.pull_phase {
+        PullPhase::Conflict(_) => Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+        PullPhase::Done => Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+        PullPhase::Review => Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+        _ => Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+    };
+    let title = Paragraph::new(Line::from(vec![
+        Span::styled(title_text, Style::default().add_modifier(Modifier::BOLD)),
+        Span::raw("  "),
+        Span::styled(phase_label, phase_style),
+    ]))
+    .style(Style::default().bg(Color::DarkGray).fg(Color::White));
+    f.render_widget(title, chunks[0]);
+
+    // Body — content depends on phase
+    match &app.pull_phase {
+        PullPhase::Loading | PullPhase::Applying => {
+            // Scrolling log view (same as Output screen)
+            let visible_height = chunks[1].height.saturating_sub(2) as usize;
+            let total_lines = app.pull_log.len();
+            let start = total_lines.saturating_sub(visible_height);
+            let lines: Vec<Line> = app.pull_log[start..]
+                .iter()
+                .map(|l| Line::from(Span::styled(
+                    format!(" {}", l),
+                    if l.contains("Error") || l.contains("error") || l.contains("failed") {
+                        Style::default().fg(Color::Red)
+                    } else {
+                        Style::default()
+                    },
+                )))
+                .collect();
+            let widget = Paragraph::new(lines)
+                .block(Block::default().borders(Borders::ALL).border_style(
+                    Style::default().fg(Color::DarkGray),
+                ))
+                .wrap(Wrap { trim: false });
+            f.render_widget(widget, chunks[1]);
+        }
+
+        PullPhase::Review => {
+            if let Some(info) = &app.pull_current_info {
+                // Split body into commits + diff sections
+                let body_chunks = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints([
+                        Constraint::Percentage(50), // commits
+                        Constraint::Percentage(50), // diff stat
+                    ])
+                    .split(chunks[1]);
+
+                // Commits panel
+                let commit_items: Vec<Line> = info
+                    .commits
+                    .iter()
+                    .map(|c| {
+                        // Split SHA from message for colour contrast
+                        let (sha, msg) = c.split_once(' ').unwrap_or(("", c.as_str()));
+                        Line::from(vec![
+                            Span::raw(" "),
+                            Span::styled(sha, Style::default().fg(Color::Yellow)),
+                            Span::raw(" "),
+                            Span::styled(msg, Style::default()),
+                        ])
+                    })
+                    .collect();
+                let commits_widget = Paragraph::new(commit_items)
+                    .block(
+                        Block::default()
+                            .borders(Borders::ALL)
+                            .border_style(Style::default().fg(Color::DarkGray))
+                            .title(" New commits "),
+                    )
+                    .wrap(Wrap { trim: false });
+                f.render_widget(commits_widget, body_chunks[0]);
+
+                // Diff stat panel
+                let diff_items: Vec<Line> = info
+                    .diff_stat
+                    .iter()
+                    .map(|l| {
+                        let style = if l.contains("insertion") || l.contains('+') {
+                            Style::default().fg(Color::Green)
+                        } else if l.contains("deletion") || l.contains('-') {
+                            Style::default().fg(Color::Red)
+                        } else {
+                            Style::default().fg(Color::DarkGray)
+                        };
+                        Line::from(Span::styled(format!(" {}", l), style))
+                    })
+                    .collect();
+                let diff_widget = Paragraph::new(diff_items)
+                    .block(
+                        Block::default()
+                            .borders(Borders::ALL)
+                            .border_style(Style::default().fg(Color::DarkGray))
+                            .title(" Diff summary "),
+                    )
+                    .wrap(Wrap { trim: false });
+                f.render_widget(diff_widget, body_chunks[1]);
+            }
+        }
+
+        PullPhase::Conflict(msg) => {
+            let text = format!(
+                "\n {}\n\n Resolve the conflict in another terminal, then press Esc\n to continue to the next project.",
+                msg.replace('\n', "\n ")
+            );
+            let widget = Paragraph::new(text)
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(Color::Red))
+                        .title(" Conflict "),
+                )
+                .style(Style::default().fg(Color::Red))
+                .wrap(Wrap { trim: false });
+            f.render_widget(widget, chunks[1]);
+        }
+
+        PullPhase::Done => {
+            let widget = Paragraph::new("\n All projects processed.")
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(Color::Green)),
+                )
+                .style(Style::default().fg(Color::Green));
+            f.render_widget(widget, chunks[1]);
+        }
+    }
+
+    // Help bar
+    let help = match &app.pull_phase {
+        PullPhase::Loading => Paragraph::new(Line::from(vec![
+            Span::styled(" Please wait...  Esc cancel", Style::default().fg(Color::DarkGray)),
+        ])),
+        PullPhase::Review => Paragraph::new(Line::from(vec![
+            Span::styled(" c cherry-pick", Style::default().fg(Color::Green)),
+            Span::styled("  r rebase", Style::default().fg(Color::Green)),
+            Span::styled("  a apply patches", Style::default().fg(Color::Green)),
+            Span::styled("  s/Esc skip", Style::default().fg(Color::DarkGray)),
+        ])),
+        PullPhase::Applying => Paragraph::new(Line::from(vec![
+            Span::styled(" Applying... please wait", Style::default().fg(Color::Yellow)),
+        ])),
+        PullPhase::Conflict(_) => Paragraph::new(Line::from(vec![
+            Span::styled(" Esc continue to next project", Style::default().fg(Color::Red)),
+        ])),
+        PullPhase::Done => Paragraph::new(Line::from(vec![
+            Span::styled(" Esc back to dashboard", Style::default().fg(Color::DarkGray)),
+        ])),
+    }
+    .style(Style::default().bg(Color::DarkGray));
+    f.render_widget(help, chunks[2]);
+}
+
+fn handle_pull_key(app: &mut App, key: KeyCode) {
+    match &app.pull_phase {
+        PullPhase::Loading | PullPhase::Applying => {
+            if key == KeyCode::Esc {
+                // Cancel: go back to dashboard (background thread finishes on its own)
+                app.screen = Screen::Dashboard;
+                app.refresh_sandboxes();
+            }
+        }
+        PullPhase::Review => match key {
+            KeyCode::Char('c') => app.start_pull_apply(pull::PullAction::CherryPick),
+            KeyCode::Char('r') => app.start_pull_apply(pull::PullAction::Rebase),
+            KeyCode::Char('a') => app.start_pull_apply(pull::PullAction::ApplyPatches),
+            KeyCode::Char('s') | KeyCode::Esc => {
+                app.start_pull_apply(pull::PullAction::Skip);
+            }
+            _ => {}
+        },
+        PullPhase::Conflict(_) => {
+            if key == KeyCode::Esc {
+                app.advance_pull_project();
+            }
+        }
+        PullPhase::Done => {
+            if key == KeyCode::Esc {
+                app.screen = Screen::Dashboard;
+                app.refresh_sandboxes();
+            }
+        }
+    }
+}
+
 /// Returns Some(session) if we should switch to a tmux session and exit.
 fn handle_dashboard_key(app: &mut App, key: KeyCode, mods: KeyModifiers) -> Option<String> {
     let _ = mods;
@@ -808,6 +1242,12 @@ fn handle_dashboard_key(app: &mut App, key: KeyCode, mods: KeyModifiers) -> Opti
         }
         KeyCode::Char('R') => {
             app.refresh_sandboxes();
+        }
+        KeyCode::Char('p') => {
+            if let Some(sb) = app.selected_sandbox() {
+                let name = sb.name.clone();
+                app.open_pull_screen(&name);
+            }
         }
         _ => {}
     }
@@ -965,6 +1405,11 @@ fn run_app(
             None
         };
 
+        // Poll pull channels if on Pull screen
+        if app.screen == Screen::Pull {
+            app.poll_pull();
+        }
+
         terminal.draw(|f| render(f, app))?;
 
         // If create succeeded, exit immediately to switch
@@ -992,6 +1437,7 @@ fn run_app(
                     }
                     Screen::Create => handle_create_key(app, code, mods),
                     Screen::Output => handle_output_key(app, code),
+                    Screen::Pull => handle_pull_key(app, code),
                 }
             }
         }
