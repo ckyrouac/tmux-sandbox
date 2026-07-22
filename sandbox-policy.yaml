@@ -264,6 +264,19 @@ network_policies:
       - path: /usr/local/bin/claude
       - path: /usr/bin/node
       - path: /usr/bin/node-22
+  redhat_jira_mcp:
+    name: redhat-jira-mcp
+    endpoints:
+      - host: issues.redhat.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: full
+    binaries:
+      - path: /usr/local/bin/opencode
+      - path: /usr/local/bin/claude
+      - path: /usr/bin/node
+      - path: /usr/bin/node-22
   programming_docs:
     name: programming-docs
     # Read-only access to common programming documentation sites.
