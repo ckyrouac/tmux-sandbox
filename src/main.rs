@@ -11,6 +11,7 @@ Usage:
   tmux-sandbox [<name>]              Create or resume a sandbox
   tmux-sandbox add <name>            Add project(s) to an existing sandbox
   tmux-sandbox pull <name>           Download, review + pull changes
+  tmux-sandbox push <name>           Push host commits into sandbox via rebase
   tmux-sandbox delete <name>         Tear down sandbox and tmux session
   tmux-sandbox delete <name> --purge Delete sandbox and purge saved session state
   tmux-sandbox purge <name>          Purge saved session state for a deleted sandbox
@@ -56,6 +57,7 @@ fn main() {
         }
         Some("add") => cmd::add::cmd_add(&args[1..]),
         Some("pull") => cmd::pull::cmd_pull(&args[1..]),
+        Some("push") => cmd::push::cmd_push(&args[1..]),
         Some("delete") => cmd::delete::cmd_delete(&args[1..]),
         Some("purge") => cmd::purge::cmd_purge(&args[1..]),
         Some("save") => cmd::save::cmd_save(&args[1..]),

@@ -19,7 +19,7 @@ use ratatui::{
 };
 
 use crate::name::{tmux_session, validate_name};
-use crate::sandbox::{agent, core, metadata, provider, pull, tmux};
+use crate::sandbox::{agent, core, metadata, provider, pull, push, tmux};
 
 // ── Data ─────────────────────────────────────────────────────────────────────
 
@@ -68,6 +68,7 @@ enum Screen {
     Create,
     Output,
     Pull,
+    Push,
 }
 
 /// Sub-state for the Pull screen.
@@ -80,6 +81,21 @@ enum PullPhase {
     /// Running the chosen git operation in a background thread.
     Applying,
     /// A git conflict occurred; message is displayed. Press Esc to continue.
+    Conflict(String),
+    /// All projects processed.
+    Done,
+}
+
+/// Sub-state for the Push screen.
+#[derive(Debug, PartialEq)]
+enum PushPhase {
+    /// Inspecting host vs sandbox via SSH in a background thread.
+    Loading,
+    /// Info ready — showing commits to push, waiting for action key.
+    Review,
+    /// Bundling + uploading + rebasing in a background thread.
+    Applying,
+    /// Rebase conflict; message is displayed. Esc continues to next project.
     Conflict(String),
     /// All projects processed.
     Done,
@@ -157,6 +173,21 @@ struct App {
     pull_current_info: Option<pull::ProjectPullInfo>,
     /// Temp directory kept alive for the whole pull session.
     pull_tmpdir: Option<tempfile::TempDir>,
+
+    // Push screen
+    push_sandbox: String,
+    push_projects: Vec<String>,
+    push_project_idx: usize,
+    push_phase: PushPhase,
+    push_log: Vec<String>,
+    /// Receives log lines from background prepare/apply threads.
+    push_log_rx: Option<mpsc::Receiver<String>>,
+    /// Receives the prepared ProjectPushInfo (or None = skip) from the prepare thread.
+    push_info_rx: Option<mpsc::Receiver<anyhow::Result<Option<push::ProjectPushInfo>>>>,
+    /// Receives the PushActionResult from the apply thread.
+    push_apply_rx: Option<mpsc::Receiver<push::PushActionResult>>,
+    /// Current project info, held between Review and apply.
+    push_current_info: Option<push::ProjectPushInfo>,
 }
 
 impl App {
@@ -213,6 +244,15 @@ impl App {
             pull_apply_rx: None,
             pull_current_info: None,
             pull_tmpdir: None,
+            push_sandbox: String::new(),
+            push_projects: Vec::new(),
+            push_project_idx: 0,
+            push_phase: PushPhase::Done,
+            push_log: Vec::new(),
+            push_log_rx: None,
+            push_info_rx: None,
+            push_apply_rx: None,
+            push_current_info: None,
         }
     }
 
@@ -516,6 +556,162 @@ impl App {
             }
         }
     }
+
+    // ── Push screen methods ───────────────────────────────────────────────────
+
+    fn open_push_screen(&mut self, sandbox_name: &str) {
+        let projects = metadata::read_projects(sandbox_name);
+        if projects.is_empty() {
+            return;
+        }
+        self.push_sandbox = sandbox_name.to_string();
+        self.push_projects = projects;
+        self.push_project_idx = 0;
+        self.push_log = Vec::new();
+        self.push_log_rx = None;
+        self.push_info_rx = None;
+        self.push_apply_rx = None;
+        self.push_current_info = None;
+        self.screen = Screen::Push;
+        self.start_push_prepare();
+    }
+
+    fn start_push_prepare(&mut self) {
+        self.push_phase = PushPhase::Loading;
+        self.push_log.clear();
+
+        let sandbox_name = self.push_sandbox.clone();
+        let project = match self.push_projects.get(self.push_project_idx) {
+            Some(p) => p.clone(),
+            None => {
+                self.push_phase = PushPhase::Done;
+                return;
+            }
+        };
+
+        let (log_tx, log_rx) = mpsc::channel::<String>();
+        let (info_tx, info_rx) =
+            mpsc::channel::<anyhow::Result<Option<push::ProjectPushInfo>>>();
+
+        thread::spawn(move || {
+            let sandbox_type = metadata::read_type(&sandbox_name);
+            let result = provider::create_provider(&sandbox_type).and_then(|prov| {
+                push::prepare_push(
+                    &*prov,
+                    &sandbox_name,
+                    &project,
+                    |msg| { let _ = log_tx.send(msg.to_string()); },
+                )
+            });
+            let _ = info_tx.send(result);
+        });
+
+        self.push_log_rx = Some(log_rx);
+        self.push_info_rx = Some(info_rx);
+        self.push_apply_rx = None;
+    }
+
+    fn start_push_apply(&mut self) {
+        self.push_phase = PushPhase::Applying;
+        self.push_log.clear();
+
+        let info = match self.push_current_info.take() {
+            Some(i) => i,
+            None => {
+                self.advance_push_project();
+                return;
+            }
+        };
+        let sandbox_name = self.push_sandbox.clone();
+
+        let (log_tx, log_rx) = mpsc::channel::<String>();
+        let (apply_tx, apply_rx) = mpsc::channel::<push::PushActionResult>();
+
+        thread::spawn(move || {
+            let sandbox_type = metadata::read_type(&sandbox_name);
+            let result = match provider::create_provider(&sandbox_type) {
+                Ok(prov) => push::apply_push(
+                    &*prov,
+                    &sandbox_name,
+                    &info,
+                    |msg| { let _ = log_tx.send(msg.to_string()); },
+                ),
+                Err(e) => push::PushActionResult::Error(e.to_string()),
+            };
+            let _ = apply_tx.send(result);
+        });
+
+        self.push_log_rx = Some(log_rx);
+        self.push_apply_rx = Some(apply_rx);
+        self.push_info_rx = None;
+    }
+
+    fn advance_push_project(&mut self) {
+        self.push_project_idx += 1;
+        if self.push_project_idx >= self.push_projects.len() {
+            self.push_phase = PushPhase::Done;
+        } else {
+            self.start_push_prepare();
+        }
+    }
+
+    fn poll_push(&mut self) {
+        // Drain log lines
+        if let Some(rx) = &self.push_log_rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(line) => self.push_log.push(line),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => break,
+                }
+            }
+        }
+
+        // Check prepare completion (Loading phase)
+        if self.push_phase == PushPhase::Loading {
+            if let Some(rx) = &self.push_info_rx {
+                match rx.try_recv() {
+                    Ok(Ok(Some(info))) => {
+                        self.push_current_info = Some(info);
+                        self.push_phase = PushPhase::Review;
+                    }
+                    Ok(Ok(None)) => {
+                        self.advance_push_project();
+                    }
+                    Ok(Err(e)) => {
+                        self.push_log.push(format!("Error: {}", e));
+                        self.advance_push_project();
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.advance_push_project();
+                    }
+                }
+            }
+        }
+
+        // Check apply completion (Applying phase)
+        if self.push_phase == PushPhase::Applying {
+            if let Some(rx) = &self.push_apply_rx {
+                match rx.try_recv() {
+                    Ok(push::PushActionResult::Ok) => {
+                        self.advance_push_project();
+                    }
+                    Ok(push::PushActionResult::Conflict(msg)) => {
+                        self.push_phase = PushPhase::Conflict(msg);
+                    }
+                    Ok(push::PushActionResult::Error(e)) => {
+                        self.push_log.push(format!("Error: {}", e));
+                        self.advance_push_project();
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.advance_push_project();
+                    }
+                }
+            }
+        }
+    }
 }
 
 // ── Helpers (rendering) ───────────────────────────────────────────────────────
@@ -538,6 +734,7 @@ fn render(f: &mut Frame, app: &mut App) {
         Screen::Create => render_create(f, app),
         Screen::Output => render_output(f, app),
         Screen::Pull => render_pull(f, app),
+        Screen::Push => render_push(f, app),
     }
 }
 
@@ -665,6 +862,7 @@ fn render_dashboard(f: &mut Frame, app: &mut App) {
         Span::styled("  enter switch", Style::default().fg(Color::DarkGray)),
         Span::styled("  n new", Style::default().fg(Color::Green)),
         Span::styled("  p pull", Style::default().fg(Color::Cyan)),
+        Span::styled("  P push", Style::default().fg(Color::Green)),
         Span::styled("  d delete", Style::default().fg(Color::Red)),
         Span::styled("  r recreate", Style::default().fg(Color::Yellow)),
         Span::styled("  s save", Style::default().fg(Color::DarkGray)),
@@ -1167,6 +1365,223 @@ fn handle_pull_key(app: &mut App, key: KeyCode) {
     }
 }
 
+fn render_push(f: &mut Frame, app: &App) {
+    let area = f.area();
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Min(0),
+            Constraint::Length(1),
+        ])
+        .split(area);
+
+    let total = app.push_projects.len();
+    let idx = app.push_project_idx.min(total.saturating_sub(1));
+    let current_project = app.push_projects.get(idx).map(|s| s.as_str()).unwrap_or("");
+
+    // Title bar
+    let phase_label = match &app.push_phase {
+        PushPhase::Loading => "Loading...",
+        PushPhase::Review => "Review",
+        PushPhase::Applying => "Applying...",
+        PushPhase::Conflict(_) => "CONFLICT",
+        PushPhase::Done => "Done",
+    };
+    let title_text = if app.push_phase == PushPhase::Done {
+        format!(" Push: {}", app.push_sandbox)
+    } else {
+        format!(
+            " Push: {}  [{}/{}] {}",
+            app.push_sandbox,
+            idx + 1,
+            total,
+            current_project,
+        )
+    };
+    let phase_style = match &app.push_phase {
+        PushPhase::Conflict(_) => Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+        PushPhase::Done => Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+        PushPhase::Review => Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+        _ => Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+    };
+    let title = Paragraph::new(Line::from(vec![
+        Span::styled(title_text, Style::default().add_modifier(Modifier::BOLD)),
+        Span::raw("  "),
+        Span::styled(phase_label, phase_style),
+    ]))
+    .style(Style::default().bg(Color::DarkGray).fg(Color::White));
+    f.render_widget(title, chunks[0]);
+
+    // Body
+    match &app.push_phase {
+        PushPhase::Loading | PushPhase::Applying => {
+            let visible_height = chunks[1].height.saturating_sub(2) as usize;
+            let total_lines = app.push_log.len();
+            let start = total_lines.saturating_sub(visible_height);
+            let lines: Vec<Line> = app.push_log[start..]
+                .iter()
+                .map(|l| Line::from(Span::styled(
+                    format!(" {}", l),
+                    if l.contains("Error") || l.contains("error") {
+                        Style::default().fg(Color::Red)
+                    } else {
+                        Style::default()
+                    },
+                )))
+                .collect();
+            let widget = Paragraph::new(lines)
+                .block(Block::default().borders(Borders::ALL).border_style(
+                    Style::default().fg(Color::DarkGray),
+                ))
+                .wrap(Wrap { trim: false });
+            f.render_widget(widget, chunks[1]);
+        }
+
+        PushPhase::Review => {
+            if let Some(info) = &app.push_current_info {
+                let body_chunks = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints([
+                        Constraint::Percentage(50),
+                        Constraint::Percentage(50),
+                    ])
+                    .split(chunks[1]);
+
+                // Commits panel — host commits coming into sandbox
+                let commit_items: Vec<Line> = info
+                    .commits
+                    .iter()
+                    .map(|c| {
+                        let (sha, msg) = c.split_once(' ').unwrap_or(("", c.as_str()));
+                        Line::from(vec![
+                            Span::raw(" "),
+                            Span::styled(sha, Style::default().fg(Color::Yellow)),
+                            Span::raw(" "),
+                            Span::styled(msg, Style::default()),
+                        ])
+                    })
+                    .collect();
+                let commits_widget = Paragraph::new(commit_items)
+                    .block(
+                        Block::default()
+                            .borders(Borders::ALL)
+                            .border_style(Style::default().fg(Color::DarkGray))
+                            .title(" Commits to push into sandbox "),
+                    )
+                    .wrap(Wrap { trim: false });
+                f.render_widget(commits_widget, body_chunks[0]);
+
+                // Diff stat panel
+                let diff_items: Vec<Line> = info
+                    .diff_stat
+                    .iter()
+                    .map(|l| {
+                        let style = if l.contains("insertion") || l.contains('+') {
+                            Style::default().fg(Color::Green)
+                        } else if l.contains("deletion") || l.contains('-') {
+                            Style::default().fg(Color::Red)
+                        } else {
+                            Style::default().fg(Color::DarkGray)
+                        };
+                        Line::from(Span::styled(format!(" {}", l), style))
+                    })
+                    .collect();
+                let diff_widget = Paragraph::new(diff_items)
+                    .block(
+                        Block::default()
+                            .borders(Borders::ALL)
+                            .border_style(Style::default().fg(Color::DarkGray))
+                            .title(" Diff summary "),
+                    )
+                    .wrap(Wrap { trim: false });
+                f.render_widget(diff_widget, body_chunks[1]);
+            }
+        }
+
+        PushPhase::Conflict(msg) => {
+            let text = format!(
+                "\n {}\n\n Resolve the conflict in the sandbox terminal, then press Esc\n to continue to the next project.",
+                msg.replace('\n', "\n ")
+            );
+            let widget = Paragraph::new(text)
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(Color::Red))
+                        .title(" Conflict "),
+                )
+                .style(Style::default().fg(Color::Red))
+                .wrap(Wrap { trim: false });
+            f.render_widget(widget, chunks[1]);
+        }
+
+        PushPhase::Done => {
+            let widget = Paragraph::new("\n All projects processed.")
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(Color::Green)),
+                )
+                .style(Style::default().fg(Color::Green));
+            f.render_widget(widget, chunks[1]);
+        }
+    }
+
+    // Help bar
+    let help = match &app.push_phase {
+        PushPhase::Loading => Paragraph::new(Line::from(vec![
+            Span::styled(" Please wait...  Esc cancel", Style::default().fg(Color::DarkGray)),
+        ])),
+        PushPhase::Review => Paragraph::new(Line::from(vec![
+            Span::styled(" u push & rebase", Style::default().fg(Color::Green)),
+            Span::styled("  s/Esc skip", Style::default().fg(Color::DarkGray)),
+        ])),
+        PushPhase::Applying => Paragraph::new(Line::from(vec![
+            Span::styled(" Applying... please wait", Style::default().fg(Color::Yellow)),
+        ])),
+        PushPhase::Conflict(_) => Paragraph::new(Line::from(vec![
+            Span::styled(" Esc continue to next project", Style::default().fg(Color::Red)),
+        ])),
+        PushPhase::Done => Paragraph::new(Line::from(vec![
+            Span::styled(" Esc back to dashboard", Style::default().fg(Color::DarkGray)),
+        ])),
+    }
+    .style(Style::default().bg(Color::DarkGray));
+    f.render_widget(help, chunks[2]);
+}
+
+fn handle_push_key(app: &mut App, key: KeyCode) {
+    match &app.push_phase {
+        PushPhase::Loading | PushPhase::Applying => {
+            if key == KeyCode::Esc {
+                app.screen = Screen::Dashboard;
+                app.refresh_sandboxes();
+            }
+        }
+        PushPhase::Review => match key {
+            KeyCode::Char('u') => app.start_push_apply(),
+            KeyCode::Char('s') | KeyCode::Esc => {
+                // Skip this project
+                app.push_current_info = None;
+                app.advance_push_project();
+            }
+            _ => {}
+        },
+        PushPhase::Conflict(_) => {
+            if key == KeyCode::Esc {
+                app.advance_push_project();
+            }
+        }
+        PushPhase::Done => {
+            if key == KeyCode::Esc {
+                app.screen = Screen::Dashboard;
+                app.refresh_sandboxes();
+            }
+        }
+    }
+}
+
 /// Returns Some(session) if we should switch to a tmux session and exit.
 fn handle_dashboard_key(app: &mut App, key: KeyCode, mods: KeyModifiers) -> Option<String> {
     let _ = mods;
@@ -1247,6 +1662,12 @@ fn handle_dashboard_key(app: &mut App, key: KeyCode, mods: KeyModifiers) -> Opti
             if let Some(sb) = app.selected_sandbox() {
                 let name = sb.name.clone();
                 app.open_pull_screen(&name);
+            }
+        }
+        KeyCode::Char('P') => {
+            if let Some(sb) = app.selected_sandbox() {
+                let name = sb.name.clone();
+                app.open_push_screen(&name);
             }
         }
         _ => {}
@@ -1410,6 +1831,11 @@ fn run_app(
             app.poll_pull();
         }
 
+        // Poll push channels if on Push screen
+        if app.screen == Screen::Push {
+            app.poll_push();
+        }
+
         terminal.draw(|f| render(f, app))?;
 
         // If create succeeded, exit immediately to switch
@@ -1438,6 +1864,7 @@ fn run_app(
                     Screen::Create => handle_create_key(app, code, mods),
                     Screen::Output => handle_output_key(app, code),
                     Screen::Pull => handle_pull_key(app, code),
+                    Screen::Push => handle_push_key(app, code),
                 }
             }
         }

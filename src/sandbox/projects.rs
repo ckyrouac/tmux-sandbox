@@ -79,6 +79,12 @@ pub fn fzf_select(items: &[String], header: &str, preselect_first: bool) -> Vec<
         .collect()
 }
 
+/// Upload a single file to a sandbox directory (no gitignore filtering).
+/// Returns true on success.
+pub fn upload_file_silent(provider: &dyn SandboxProvider, name: &str, src_file: &str, dest_dir: &str) {
+    provider.upload_silent(name, src_file, dest_dir);
+}
+
 /// Upload a project (and its .git and .claude dirs) to a sandbox.
 /// Returns true on success.
 pub fn upload_project(provider: &dyn SandboxProvider, name: &str, project: &str) -> bool {
