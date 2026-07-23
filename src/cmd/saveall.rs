@@ -1,6 +1,5 @@
 use crate::config;
-use crate::sandbox::{metadata, provider, session_state};
-use crate::sandbox::agent;
+use crate::sandbox::core;
 
 /// Save agent session state for every known sandbox.
 ///
@@ -19,13 +18,13 @@ pub fn cmd_saveall() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let mut found = 0u32;
-    let mut saved = 0u32;
-
     let mut entries: Vec<_> = std::fs::read_dir(&sandboxes_dir)
         .map(|rd| rd.flatten().collect())
         .unwrap_or_default();
     entries.sort_by_key(|e| e.file_name());
+
+    let mut found = 0u32;
+    let mut saved = 0u32;
 
     for entry in &entries {
         let path = entry.path();
@@ -36,30 +35,16 @@ pub fn cmd_saveall() -> anyhow::Result<()> {
             Some(n) => n.to_string_lossy().to_string(),
             None => continue,
         };
-        // Skip hidden directories (e.g. .agent-sessions)
         if name.starts_with('.') {
             continue;
         }
 
-        let sandbox_type = metadata::read_type(&name);
-        let prov = match provider::create_provider(&sandbox_type) {
-            Ok(p) => p,
-            Err(_) => continue,
-        };
-
-        let agent_type = metadata::read_agent(&name);
-        let agent_prov = match agent::provider::create_agent(&agent_type) {
-            Ok(a) => a,
-            Err(e) => {
-                eprintln!("Warning: sandbox '{}' has unknown agent '{}': {}", name, agent_type, e);
-                continue;
-            }
-        };
-
         found += 1;
-        println!("Autosaving sandbox '{}' (agent: {})...", name, agent_prov.agent_type());
-        session_state::save_session_state(&*prov, &*agent_prov, &name);
-        saved += 1;
+        println!("Autosaving sandbox '{}'...", name);
+        match core::save_sandbox(&name, |msg| println!("{}", msg)) {
+            Ok(()) => saved += 1,
+            Err(e) => eprintln!("Warning: failed to save '{}': {}", name, e),
+        }
     }
 
     if found == 0 {

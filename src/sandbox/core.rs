@@ -1,4 +1,5 @@
 use std::env;
+use std::fs;
 
 use anyhow::bail;
 
@@ -114,7 +115,12 @@ pub fn create_sandbox(params: &CreateParams, log: impl Fn(&str)) -> anyhow::Resu
     );
 
     // Restore saved session state
-    session_state::restore_session_state(&*sandbox_provider, &*agent_provider, &params.name);
+    session_state::restore_session_state(
+        &*sandbox_provider,
+        &*agent_provider,
+        &params.name,
+        &log,
+    );
 
     let has_state = session_state::has_session_state(&params.name);
     let session = tmux_session(&params.name);
@@ -167,6 +173,7 @@ pub fn resume_sandbox(name: &str, log: impl Fn(&str)) -> anyhow::Result<String> 
     }
 
     // Start the container if it was stopped (e.g., after a host reboot)
+    log("Starting container if stopped...");
     sandbox_provider.ensure_running(name)?;
 
     // If tmux session already exists, just switch to it
@@ -207,6 +214,113 @@ pub fn resume_sandbox(name: &str, log: impl Fn(&str)) -> anyhow::Result<String> 
     Ok(session)
 }
 
+/// Core sandbox deletion logic, decoupled from CLI I/O.
+///
+/// Saves session state, kills the sandbox process and container, removes git
+/// remotes, and deletes metadata. `log` receives all progress messages.
+pub fn delete_sandbox(name: &str, purge: bool, log: impl Fn(&str)) -> anyhow::Result<()> {
+    validate_name(name)?;
+
+    let sandbox_dir = metadata::sandbox_dir(name);
+    if !sandbox_dir.is_dir() {
+        bail!("sandbox '{}' does not exist", name);
+    }
+
+    let sandbox_type = metadata::read_type(name);
+    let prov = provider::create_provider(&sandbox_type)?;
+
+    let agent_type = metadata::read_agent(name);
+    let agent_prov = agent::provider::create_agent(&agent_type)?;
+
+    let session = tmux_session(name);
+
+    // Kill tmux session
+    tmux::kill_session(&session);
+
+    // Save session state while sandbox is still running
+    session_state::save_session_state(&*prov, &*agent_prov, name, &log);
+
+    // Kill the backgrounded host process
+    if let Some(pid) = metadata::read_pid(name) {
+        if libc_kill(pid as i32, 0) {
+            let _ = libc_kill(pid as i32, 15); // SIGTERM
+            for _ in 0..10 {
+                if !libc_kill(pid as i32, 0) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+        }
+    }
+
+    // Delete sandbox via provider
+    prov.delete(name);
+
+    // Remove git remotes from host projects
+    let sandbox_projects = metadata::read_projects(name);
+    let remote_name = format!("openshell-{}", name);
+    let projects_dir = config::projects_dir();
+    for project in &sandbox_projects {
+        let host_project = projects_dir.join(project);
+        if host_project.is_dir() {
+            let _ = std::process::Command::new("git")
+                .args([
+                    "-C",
+                    &host_project.to_string_lossy(),
+                    "remote",
+                    "remove",
+                    &remote_name,
+                ])
+                .stderr(std::process::Stdio::null())
+                .output();
+        }
+    }
+
+    // Remove metadata directory
+    metadata::remove_sandbox_dir(name)?;
+
+    // Purge saved session state if requested
+    let state_dir = config::session_state_dir().join(name);
+    if purge {
+        let _ = fs::remove_dir_all(&state_dir);
+        log(&format!("Sandbox '{}' deleted (session state purged).", name));
+    } else {
+        log(&format!("Sandbox '{}' deleted.", name));
+        if state_dir.is_dir() {
+            log(&format!("  Session state preserved in {}", state_dir.display()));
+            log(&format!(
+                "  Use --purge to remove, or 'tmux-sandbox recreate {}' to continue.",
+                name
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+/// Core sandbox save logic, decoupled from CLI I/O.
+///
+/// Saves agent session state from a running sandbox to the host.
+/// `log` receives all progress messages.
+pub fn save_sandbox(name: &str, log: impl Fn(&str)) -> anyhow::Result<()> {
+    validate_name(name)?;
+
+    let sandbox_dir = metadata::sandbox_dir(name);
+    if !sandbox_dir.is_dir() {
+        bail!("sandbox '{}' does not exist", name);
+    }
+
+    let sandbox_type = metadata::read_type(name);
+    let prov = provider::create_provider(&sandbox_type)?;
+
+    let agent_type = metadata::read_agent(name);
+    let agent_prov = agent::provider::create_agent(&agent_type)?;
+
+    session_state::save_session_state(&*prov, &*agent_prov, name, &log);
+
+    Ok(())
+}
+
 /// Returns the list of all available git projects in ~/projects.
 pub fn discover_projects() -> Vec<String> {
     projects::discover_git_projects()
@@ -223,4 +337,15 @@ pub fn default_name_from_pwd() -> String {
         }
     }
     String::new()
+}
+
+/// Check if a process exists (kill -0) or send a signal.
+fn libc_kill(pid: i32, sig: i32) -> bool {
+    std::process::Command::new("kill")
+        .args([&format!("-{}", sig), &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }

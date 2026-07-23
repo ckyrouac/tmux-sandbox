@@ -188,6 +188,12 @@ struct App {
     push_apply_rx: Option<mpsc::Receiver<push::PushActionResult>>,
     /// Current project info, held between Review and apply.
     push_current_info: Option<push::ProjectPushInfo>,
+
+    // Background operation (delete / save / recreate / resume)
+    /// Short description shown in the working overlay, e.g. "Deleting 'foo'..."
+    working_message: Option<String>,
+    /// Signals completion of the background op: Ok(session) to switch to, Err(msg) on failure.
+    working_done_rx: Option<mpsc::Receiver<Result<Option<String>, String>>>,
 }
 
 impl App {
@@ -253,6 +259,8 @@ impl App {
             push_info_rx: None,
             push_apply_rx: None,
             push_current_info: None,
+            working_message: None,
+            working_done_rx: None,
         }
     }
 
@@ -555,6 +563,48 @@ impl App {
                 }
             }
         }
+    }
+
+    // ── Background operations (delete / save / recreate / resume) ────────────
+
+    /// Spawn a background thread for an operation that must not block the TUI
+    /// and must not write to stdout/stderr (which would corrupt the terminal).
+    ///
+    /// `message` is shown in the working overlay while the thread runs.
+    /// `f` does the actual work; it returns `Ok(Some(session))` to switch to a
+    /// tmux session on completion, `Ok(None)` to just refresh, or `Err(msg)`.
+    fn spawn_working_op(
+        &mut self,
+        message: impl Into<String>,
+        f: impl FnOnce() -> Result<Option<String>, String> + Send + 'static,
+    ) {
+        self.working_message = Some(message.into());
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || { let _ = tx.send(f()); });
+        self.working_done_rx = Some(rx);
+    }
+
+    /// Poll the working op channel; returns Some(session) if we should switch sessions.
+    fn poll_working_op(&mut self) -> Option<String> {
+        if let Some(rx) = &self.working_done_rx {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.working_message = None;
+                    self.working_done_rx = None;
+                    self.refresh_sandboxes();
+                    if let Ok(Some(session)) = result {
+                        return Some(session);
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.working_message = None;
+                    self.working_done_rx = None;
+                    self.refresh_sandboxes();
+                }
+            }
+        }
+        None
     }
 
     // ── Push screen methods ───────────────────────────────────────────────────
@@ -886,6 +936,21 @@ fn render_dashboard(f: &mut Frame, app: &mut App) {
                     .borders(Borders::ALL)
                     .border_style(Style::default().fg(Color::Red))
                     .title(" Confirm Delete "),
+            )
+            .style(Style::default().fg(Color::White));
+        f.render_widget(block, popup);
+    }
+
+    // Working overlay (delete / save / recreate / resume in progress)
+    if let Some(ref msg) = app.working_message {
+        let popup = centered_rect(55, 5, area);
+        f.render_widget(Clear, popup);
+        let text = format!("\n  {}\n  Please wait...", msg);
+        let block = Paragraph::new(text)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(Color::Yellow)),
             )
             .style(Style::default().fg(Color::White));
         f.render_widget(block, popup);
@@ -1591,10 +1656,15 @@ fn handle_dashboard_key(app: &mut App, key: KeyCode, mods: KeyModifiers) -> Opti
         match key {
             KeyCode::Char('y') | KeyCode::Char('Y') => {
                 app.confirm_delete = None;
-                // Run delete in-process
-                let args = vec![name];
-                let _ = crate::cmd::delete::cmd_delete(&args);
-                app.refresh_sandboxes();
+                let name = name.clone();
+                app.spawn_working_op(
+                    format!("Deleting sandbox '{}'...", name),
+                    move || {
+                        core::delete_sandbox(&name, false, |_| {})
+                            .map(|()| None)
+                            .map_err(|e| e.to_string())
+                    },
+                );
             }
             KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
                 app.confirm_delete = None;
@@ -1627,10 +1697,16 @@ fn handle_dashboard_key(app: &mut App, key: KeyCode, mods: KeyModifiers) -> Opti
                 if sb.tmux_active {
                     return Some(session);
                 } else {
-                    // Resume the sandbox in-process
-                    let _ = core::resume_sandbox(&name, |_| {});
-                    app.refresh_sandboxes();
-                    return Some(session);
+                    // Resume the sandbox in a background thread — avoid blocking
+                    // the TUI and avoid println! from ensure_running etc.
+                    app.spawn_working_op(
+                        format!("Resuming sandbox '{}'...", name),
+                        move || {
+                            core::resume_sandbox(&name, |_| {})
+                                .map(|session| Some(session))
+                                .map_err(|e| e.to_string())
+                        },
+                    );
                 }
             }
         }
@@ -1644,15 +1720,39 @@ fn handle_dashboard_key(app: &mut App, key: KeyCode, mods: KeyModifiers) -> Opti
         }
         KeyCode::Char('s') => {
             if let Some(sb) = app.selected_sandbox() {
-                let args = vec![sb.name.clone()];
-                let _ = crate::cmd::save::cmd_save(&args);
+                let name = sb.name.clone();
+                app.spawn_working_op(
+                    format!("Saving sandbox '{}'...", name),
+                    move || {
+                        core::save_sandbox(&name, |_| {})
+                            .map(|()| None)
+                            .map_err(|e| e.to_string())
+                    },
+                );
             }
         }
         KeyCode::Char('r') => {
             if let Some(sb) = app.selected_sandbox() {
-                let args = vec![sb.name.clone()];
-                let _ = crate::cmd::recreate::cmd_recreate(&args);
-                app.refresh_sandboxes();
+                let name = sb.name.clone();
+                let agent_type = metadata::read_agent(&name);
+                let projects = metadata::read_projects(&name);
+                app.spawn_working_op(
+                    format!("Recreating sandbox '{}'...", name),
+                    move || {
+                        core::delete_sandbox(&name, false, |_| {})
+                            .and_then(|()| {
+                                let params = core::CreateParams {
+                                    name: name.clone(),
+                                    agent_type,
+                                    projects,
+                                    prompt: String::new(),
+                                };
+                                core::create_sandbox(&params, |_| {})
+                            })
+                            .map(|()| None)
+                            .map_err(|e| e.to_string())
+                    },
+                );
             }
         }
         KeyCode::Char('R') => {
@@ -1834,6 +1934,12 @@ fn run_app(
         // Poll push channels if on Push screen
         if app.screen == Screen::Push {
             app.poll_push();
+        }
+
+        // Poll background working op (delete / save / recreate / resume)
+        if let Some(session) = app.poll_working_op() {
+            terminal.draw(|f| render(f, app))?;
+            return Ok(Some(session));
         }
 
         terminal.draw(|f| render(f, app))?;

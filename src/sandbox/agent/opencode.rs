@@ -57,16 +57,17 @@ impl AgentProvider for OpenCodeAgent {
         sandbox: &dyn SandboxProvider,
         sandbox_name: &str,
         state_dir: &std::path::Path,
+        log: &dyn Fn(&str),
     ) -> bool {
         // opencode stores its sessions under ~/.local/share/opencode
         let opencode_share = "~/.local/share/opencode";
 
         if !sandbox.test_dir(sandbox_name, opencode_share) {
-            println!("No opencode session state found in sandbox '{}'.", sandbox_name);
+            log(&format!("No opencode session state found in sandbox '{}'.", sandbox_name));
             return false;
         }
 
-        println!("Saving opencode session state...");
+        log("Saving opencode session state...");
 
         let _ = fs::remove_dir_all(state_dir);
         let _ = fs::create_dir_all(state_dir);
@@ -77,9 +78,9 @@ impl AgentProvider for OpenCodeAgent {
             &format!("/sandbox/{}", opencode_share.trim_start_matches("~/")),
             &dest.to_string_lossy(),
         ) {
-            eprintln!("Warning: failed to download opencode session state");
+            log("Warning: failed to download opencode session state");
         } else {
-            println!("Session state saved to {}", state_dir.display());
+            log(&format!("Session state saved to {}", state_dir.display()));
         }
 
         true
@@ -90,6 +91,7 @@ impl AgentProvider for OpenCodeAgent {
         sandbox: &dyn SandboxProvider,
         sandbox_name: &str,
         state_dir: &std::path::Path,
+        log: &dyn Fn(&str),
     ) {
         if !state_dir.is_dir() {
             return;
@@ -100,7 +102,7 @@ impl AgentProvider for OpenCodeAgent {
             return;
         }
 
-        println!("Restoring opencode session state...");
+        log("Restoring opencode session state...");
 
         sandbox.run_cmd_silent(sandbox_name, "mkdir -p ~/.local/share");
 
@@ -109,9 +111,9 @@ impl AgentProvider for OpenCodeAgent {
             &src.to_string_lossy(),
             "/sandbox/.local/share/",
         ) {
-            eprintln!("Warning: failed to upload opencode session state");
+            log("Warning: failed to upload opencode session state");
         } else {
-            println!("Session state restored.");
+            log("Session state restored.");
         }
     }
 

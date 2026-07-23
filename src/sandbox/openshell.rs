@@ -76,7 +76,6 @@ impl SandboxProvider for OpenShellProvider {
             .unwrap_or(false);
 
         if is_exited {
-            println!("Starting stopped container...");
             Command::new("podman")
                 .args(["start", &container])
                 .stdout(Stdio::null())

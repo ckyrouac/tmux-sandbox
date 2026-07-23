@@ -71,14 +71,15 @@ impl AgentProvider for ClaudeAgent {
         sandbox: &dyn SandboxProvider,
         sandbox_name: &str,
         state_dir: &std::path::Path,
+        log: &dyn Fn(&str),
     ) -> bool {
         // Check that ~/.claude/projects exists
         if !sandbox.test_dir(sandbox_name, "~/.claude/projects") {
-            println!("No Claude session state found in sandbox '{}'.", sandbox_name);
+            log(&format!("No Claude session state found in sandbox '{}'.", sandbox_name));
             return false;
         }
 
-        println!("Saving Claude session state...");
+        log("Saving Claude session state...");
 
         let _ = fs::remove_dir_all(state_dir);
         let _ = fs::create_dir_all(state_dir);
@@ -94,7 +95,7 @@ impl AgentProvider for ClaudeAgent {
                     &format!("/sandbox/.claude/{}", subdir),
                     &dest.to_string_lossy(),
                 ) {
-                    eprintln!("Warning: failed to download {}", subdir);
+                    log(&format!("Warning: failed to download {}", subdir));
                 }
             }
         }
@@ -105,10 +106,10 @@ impl AgentProvider for ClaudeAgent {
             "/sandbox/.claude.json",
             &state_dir.join(".claude.json").to_string_lossy(),
         ) {
-            eprintln!("Warning: failed to download .claude.json");
+            log("Warning: failed to download .claude.json");
         }
 
-        println!("Session state saved to {}", state_dir.display());
+        log(&format!("Session state saved to {}", state_dir.display()));
         true
     }
 
@@ -117,12 +118,13 @@ impl AgentProvider for ClaudeAgent {
         sandbox: &dyn SandboxProvider,
         sandbox_name: &str,
         state_dir: &std::path::Path,
+        log: &dyn Fn(&str),
     ) {
         if !state_dir.is_dir() {
             return;
         }
 
-        println!("Restoring Claude session state...");
+        log("Restoring Claude session state...");
 
         sandbox.run_cmd_silent(sandbox_name, "mkdir -p ~/.claude");
 
@@ -134,7 +136,7 @@ impl AgentProvider for ClaudeAgent {
                     &src.to_string_lossy(),
                     "/sandbox/.claude/",
                 ) {
-                    eprintln!("Warning: failed to upload {}", subdir);
+                    log(&format!("Warning: failed to upload {}", subdir));
                 }
             }
         }
@@ -147,11 +149,11 @@ impl AgentProvider for ClaudeAgent {
                 &claude_json.to_string_lossy(),
                 "/sandbox/.claude.json",
             ) {
-                eprintln!("Warning: failed to upload .claude.json");
+                log("Warning: failed to upload .claude.json");
             }
         }
 
-        println!("Session state restored.");
+        log("Session state restored.");
     }
 
     fn agent_cmd(&self, prompt: &str, has_session_state: bool) -> String {

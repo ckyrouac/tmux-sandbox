@@ -25,19 +25,23 @@ pub trait AgentProvider {
     /// Save agent session state from a running sandbox to the host.
     ///
     /// Returns `true` if anything was saved (the sandbox had session state).
+    /// `log` receives progress messages; pass `&|_| {}` to suppress output.
     fn save_session_state(
         &self,
         sandbox: &dyn crate::sandbox::provider::SandboxProvider,
         sandbox_name: &str,
         state_dir: &std::path::Path,
+        log: &dyn Fn(&str),
     ) -> bool;
 
     /// Restore previously saved agent session state into a sandbox.
+    /// `log` receives progress messages; pass `&|_| {}` to suppress output.
     fn restore_session_state(
         &self,
         sandbox: &dyn crate::sandbox::provider::SandboxProvider,
         sandbox_name: &str,
         state_dir: &std::path::Path,
+        log: &dyn Fn(&str),
     );
 
     /// Build the shell command that launches the agent in the tmux pane.

@@ -1,7 +1,7 @@
 use anyhow::bail;
 
 use crate::name::validate_name;
-use crate::sandbox::metadata;
+use crate::sandbox::{core, metadata};
 
 pub fn cmd_recreate(args: &[String]) -> anyhow::Result<()> {
     let name = args.first().map(|s| s.as_str()).unwrap_or("");
@@ -17,11 +17,24 @@ pub fn cmd_recreate(args: &[String]) -> anyhow::Result<()> {
 
     println!("Recreating sandbox '{}'...", name);
 
-    // Delete (saves session state automatically)
-    super::delete::cmd_delete(&[name.to_string()])?;
+    // Read params before deleting (metadata disappears after delete)
+    let agent_type = metadata::read_agent(name);
+    let projects = metadata::read_projects(name);
 
-    // Create with saved projects (restore_session_state runs inside cmd_create)
-    super::create::cmd_create(&[name.to_string()])?;
+    // Delete (saves session state automatically, which writes saved-projects)
+    core::delete_sandbox(name, false, |msg| println!("{}", msg))?;
+
+    // Recreate with same agent + projects; restore_session_state runs inside create_sandbox
+    let params = core::CreateParams {
+        name: name.to_string(),
+        agent_type,
+        projects,
+        prompt: String::new(),
+    };
+    core::create_sandbox(&params, |msg| println!("{}", msg))?;
+
+    // Attach/switch to new session
+    crate::sandbox::tmux::switch_or_attach(&crate::name::tmux_session(name));
 
     Ok(())
 }
