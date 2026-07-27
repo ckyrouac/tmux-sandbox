@@ -81,13 +81,14 @@ pub fn upload_credentials(provider: &dyn SandboxProvider, name: &str) {
     // tmux-sandbox on every create/resume — ensuring the correct --anthropic-api-url
     // is always in effect even if the image's bash_profile started an old instance.
     // The restart is unconditional so a stale proxy from a previous image is replaced.
-    let _ = writeln!(f, "pkill -f 'headroom proxy' 2>/dev/null; sleep 0.2");
+    // Use >| (clobber) instead of > because zsh sets noclobber by default.
+    let _ = writeln!(f, "pkill -f 'headroom proxy' 2>/dev/null; sleep 0.2; rm -f /tmp/headroom.log");
     let _ = writeln!(
         f,
         "nohup \"$HOME/.local/bin/headroom\" proxy --port 8787 \
          --anthropic-api-url \"https://inference.local\" \
          --no-subscription-tracking \
-         > /tmp/headroom.log 2>&1 &"
+         >| /tmp/headroom.log 2>&1 &"
     );
 
     drop(f);
