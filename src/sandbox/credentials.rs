@@ -60,11 +60,12 @@ pub fn upload_credentials(provider: &dyn SandboxProvider, name: &str) {
     let _ = writeln!(f, "export PATH=\"$HOME/.local/bin:$PATH\"");
     // No browser in the sandbox — print OAuth URLs for manual copy-paste
     let _ = writeln!(f, "export BROWSER=echo");
-    // vertex-local provider: the OpenShell gateway proxies Vertex AI requests
-    // via a local inference endpoint. Claude connects to inference.local
-    // (resolved by the gateway) with a dummy API key; real credentials are
-    // injected by the provider transparently.
-    let _ = writeln!(f, "export ANTHROPIC_BASE_URL=\"https://inference.local\"");
+    // Route opencode through the headroom context-compression proxy.
+    // Headroom listens on localhost:8787 and forwards (compressed) requests to
+    // inference.local (the OpenShell gateway).  The proxy is started at login
+    // in bash_profile with ANTHROPIC_BASE_URL=https://inference.local so it
+    // knows where the real upstream is.
+    let _ = writeln!(f, "export ANTHROPIC_BASE_URL=\"http://localhost:8787\"");
     let _ = writeln!(f, "export ANTHROPIC_API_KEY=unused");
     let _ = writeln!(f, "export CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1");
 

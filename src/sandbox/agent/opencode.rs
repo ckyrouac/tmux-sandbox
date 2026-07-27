@@ -142,10 +142,10 @@ Use `opencode --continue` (or `-c`) to resume the last session after a sandbox r
 /// 1. Replace "vertex/..." model references with "anthropic/..." so OpenCode
 ///    uses the Anthropic provider instead of Vertex AI directly.
 /// 2. Inject an `anthropic` provider block with `baseURL` pointing to the
-///    inference.local gateway proxy (which handles Vertex AI auth).
-///    The baseURL must include `/v1` because the Anthropic SDK in opencode
-///    appends `/messages` directly — the gateway router only matches
-///    `/v1/messages`.
+///    headroom context-compression proxy (localhost:8787).  Headroom forwards
+///    requests (compressed) to the inference.local gateway, which handles
+///    Vertex AI auth transparently.  The /v1 suffix is required because the
+///    Anthropic SDK appends /messages directly to the base URL.
 /// 3. Replace the host's permission block with the permissive sandbox policy.
 /// 4. Inject the CodeGraph MCP server entry so agents can use the code graph
 ///    even when the host config does not include it.
@@ -181,12 +181,12 @@ fn rewrite_config_for_sandbox(config_path: &std::path::Path) {
     };
 
     // ── 1. Inject / overwrite the anthropic provider block ──────────────────
-    // Force traffic through the inference.local gateway (which handles Vertex
-    // AI auth) regardless of what the host config says.  Keep any other
-    // provider entries the host may have added so the config stays valid.
+    // Force traffic through the headroom proxy (localhost:8787) which forwards
+    // (compressed) requests to inference.local.  Keep any other provider
+    // entries the host may have added so the config stays valid.
     let anthropic_provider = serde_json::json!({
         "options": {
-            "baseURL": "https://inference.local/v1"
+            "baseURL": "http://localhost:8787/v1"
         }
     });
     obj.entry("provider")
