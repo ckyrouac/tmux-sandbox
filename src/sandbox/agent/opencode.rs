@@ -1,6 +1,7 @@
 use std::fs;
 
 use regex::Regex;
+use serde_json::Value;
 
 use crate::config;
 use crate::sandbox::provider::SandboxProvider;
@@ -200,23 +201,28 @@ fn rewrite_config_for_sandbox(config_path: &std::path::Path) {
         }
     }
 
-    // Inject CodeGraph MCP server entry if not already present.
-    // `codegraph install` writes this into the image's opencode.json, but the
-    // host config uploaded at sandbox creation time won't have it — so we
-    // always ensure it's present after the rewrite.
-    // opencode uses "mcp" (not "mcpServers") with type "local" and command as an array.
-    if !rewritten.contains(r#""codegraph""#) {
-        let codegraph_entry = r#""codegraph":{"type":"local","command":["codegraph","serve","--mcp"],"enabled":true}"#;
-        if rewritten.contains(r#""mcp""#) {
-            // mcp block already exists — insert codegraph entry inside it
-            let re_mcp = Regex::new(r#""mcp"\s*:\s*\{"#).unwrap();
-            let replacement = format!(r#""mcp":{{{codegraph_entry},"#);
-            rewritten = re_mcp.replace(&rewritten, replacement.as_str()).to_string();
-        } else {
-            // No mcp block — add one before the closing brace
-            if let Some(pos) = rewritten.rfind('}') {
-                rewritten.insert_str(pos, &format!(r#","mcp":{{{codegraph_entry}}}"#));
-            }
+    // Inject CodeGraph MCP server entry using proper JSON parsing so we can also
+    // strip any stale "mcpServers" key written by older codegraph versions
+    // (opencode only recognises "mcp"; "mcpServers" is an unrecognised key that
+    // causes a startup error).
+    if let Ok(mut v) = serde_json::from_str::<Value>(&rewritten) {
+        if let Some(obj) = v.as_object_mut() {
+            // Remove the old key unconditionally — harmless if absent.
+            obj.remove("mcpServers");
+
+            // Ensure "mcp.codegraph" is present with the correct format.
+            let codegraph = serde_json::json!({
+                "type": "local",
+                "command": ["codegraph", "serve", "--mcp"],
+                "enabled": true
+            });
+            obj.entry("mcp")
+                .or_insert_with(|| serde_json::json!({}))
+                .as_object_mut()
+                .and_then(|m| { m.entry("codegraph").or_insert(codegraph); Some(()) });
+        }
+        if let Ok(out) = serde_json::to_string_pretty(&v) {
+            rewritten = out;
         }
     }
 

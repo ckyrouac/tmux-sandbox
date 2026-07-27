@@ -1502,6 +1502,7 @@ dependencies = [
  "crossterm",
  "ratatui",
  "regex",
+ "serde_json",
  "tempfile",
 ]
 
