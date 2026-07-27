@@ -123,6 +123,12 @@ pub fn create_sandbox(params: &CreateParams, log: impl Fn(&str)) -> anyhow::Resu
     log(&format!("Uploading {} config...", agent_provider.agent_type()));
     agent_provider.upload_config(&*sandbox_provider, &params.name, true);
 
+    // Re-run `rtk init -g --opencode` after config upload: upload_config copies
+    // the host's ~/.config/opencode/ into the sandbox, which may not include the
+    // rtk plugin written during image build. Running init again is idempotent and
+    // ensures the plugin file is always present regardless of what the host has.
+    sandbox_provider.run_cmd_silent(&params.name, "rtk init -g --opencode --auto-patch");
+
     // Write AGENTS.md to /sandbox/ so the agent understands the layout
     agent::provider::write_agents_md(
         &*sandbox_provider,
