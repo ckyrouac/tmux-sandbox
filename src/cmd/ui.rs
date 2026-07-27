@@ -21,6 +21,9 @@ use ratatui::{
 use crate::name::{tmux_session, validate_name};
 use crate::sandbox::{agent, core, metadata, provider, pull, push, tmux};
 
+/// The tmux session name for the persistent TUI window.
+const UI_SESSION: &str = "sandbox/ui";
+
 // ── Data ─────────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
@@ -138,6 +141,10 @@ struct App {
     sandboxes: Vec<SandboxInfo>,
     dashboard_state: ListState,
     confirm_delete: Option<String>, // sandbox name awaiting confirmation
+    /// Receives the initial sandbox list from the background load thread.
+    loading_rx: Option<mpsc::Receiver<Vec<SandboxInfo>>>,
+    /// Receives a refreshed sandbox list from a background refresh thread.
+    refresh_rx: Option<mpsc::Receiver<Vec<SandboxInfo>>>,
 
     // Create form
     form_name: String,
@@ -147,6 +154,8 @@ struct App {
     form_field: CreateField,
     form_prompt: String,
     form_error: Option<String>,
+    /// Receives the project list from the background discovery thread.
+    form_projects_rx: Option<mpsc::Receiver<Vec<(String, bool)>>>,
 
     // Output (create progress)
     output_lines: Vec<String>,
@@ -198,41 +207,40 @@ struct App {
 
 impl App {
     fn new() -> Self {
-        let sandboxes = load_sandboxes();
-        let mut dashboard_state = ListState::default();
-        if !sandboxes.is_empty() {
-            dashboard_state.select(Some(0));
-        }
+        // Kick off sandbox loading in the background so the TUI appears immediately.
+        let (load_tx, load_rx) = mpsc::channel::<Vec<SandboxInfo>>();
+        thread::spawn(move || {
+            let _ = load_tx.send(load_sandboxes());
+        });
 
-        let all_projects = core::discover_projects();
-        let form_projects: Vec<(String, bool)> =
-            all_projects.into_iter().map(|p| (p, false)).collect();
-
-        // Pre-fill name from $PWD
+        // Discover projects in the background as well.
         let form_name = core::default_name_from_pwd();
-
-        // Pre-select the current project if present
-        let mut form_projects_with_sel = form_projects;
-        if !form_name.is_empty() {
-            for (name, selected) in &mut form_projects_with_sel {
-                if name == &form_name {
-                    *selected = true;
-                }
-            }
-        }
+        let form_name_clone = form_name.clone();
+        let (proj_tx, proj_rx) = mpsc::channel::<Vec<(String, bool)>>();
+        thread::spawn(move || {
+            let all_projects = core::discover_projects();
+            let projects = all_projects.into_iter().map(|p| {
+                let selected = p == form_name_clone;
+                (p, selected)
+            }).collect();
+            let _ = proj_tx.send(projects);
+        });
 
         App {
             screen: Screen::Dashboard,
-            sandboxes,
-            dashboard_state,
+            sandboxes: Vec::new(),
+            dashboard_state: ListState::default(),
             confirm_delete: None,
+            loading_rx: Some(load_rx),
+            refresh_rx: None,
             form_name,
             form_agent: 0,
-            form_projects: form_projects_with_sel,
+            form_projects: Vec::new(),
             form_project_cursor: 0,
             form_field: CreateField::Name,
             form_prompt: String::new(),
             form_error: None,
+            form_projects_rx: Some(proj_rx),
             output_lines: Vec::new(),
             output_rx: None,
             output_log_rx: None,
@@ -270,12 +278,20 @@ impl App {
             .and_then(|i| self.sandboxes.get(i))
     }
 
-    fn refresh_sandboxes(&mut self) {
-        let sel_name = self
-            .selected_sandbox()
-            .map(|s| s.name.clone());
-        self.sandboxes = load_sandboxes();
-        // Restore selection by name if possible
+    /// Start an async refresh of the sandbox list in the background.
+    fn start_refresh(&mut self) {
+        if self.refresh_rx.is_some() {
+            return; // already refreshing
+        }
+        let (tx, rx) = mpsc::channel::<Vec<SandboxInfo>>();
+        thread::spawn(move || { let _ = tx.send(load_sandboxes()); });
+        self.refresh_rx = Some(rx);
+    }
+
+    /// Apply a newly loaded sandbox list, preserving the current selection by name.
+    fn apply_sandboxes(&mut self, new_sandboxes: Vec<SandboxInfo>) {
+        let sel_name = self.selected_sandbox().map(|s| s.name.clone());
+        self.sandboxes = new_sandboxes;
         if let Some(name) = sel_name {
             let idx = self.sandboxes.iter().position(|s| s.name == name);
             self.dashboard_state.select(idx.or(if self.sandboxes.is_empty() { None } else { Some(0) }));
@@ -286,16 +302,49 @@ impl App {
         }
     }
 
+    /// Poll the initial load channel and refresh channel; apply results when ready.
+    fn poll_loading(&mut self) {
+        if let Some(rx) = &self.loading_rx {
+            if let Ok(sandboxes) = rx.try_recv() {
+                self.loading_rx = None;
+                self.apply_sandboxes(sandboxes);
+            }
+        }
+        if let Some(rx) = &self.refresh_rx {
+            if let Ok(sandboxes) = rx.try_recv() {
+                self.refresh_rx = None;
+                self.apply_sandboxes(sandboxes);
+            }
+        }
+        // Poll form projects background load
+        if let Some(rx) = &self.form_projects_rx {
+            if let Ok(projects) = rx.try_recv() {
+                self.form_projects_rx = None;
+                self.form_projects = projects;
+            }
+        }
+    }
+
+    fn refresh_sandboxes(&mut self) {
+        self.start_refresh();
+    }
+
     fn open_create_screen(&mut self) {
         self.screen = Screen::Create;
         self.form_field = CreateField::Name;
         self.form_error = None;
-        // Reset project selections; re-discover in case projects changed
-        let all_projects = core::discover_projects();
-        self.form_projects = all_projects.into_iter().map(|p| {
-            let selected = p == self.form_name;
-            (p, selected)
-        }).collect();
+        // Re-discover projects in the background in case they changed.
+        let form_name = self.form_name.clone();
+        let (tx, rx) = mpsc::channel::<Vec<(String, bool)>>();
+        thread::spawn(move || {
+            let all_projects = core::discover_projects();
+            let projects = all_projects.into_iter().map(|p| {
+                let selected = p == form_name;
+                (p, selected)
+            }).collect();
+            let _ = tx.send(projects);
+        });
+        self.form_projects_rx = Some(rx);
         self.form_project_cursor = 0;
     }
 
@@ -807,7 +856,11 @@ fn render_dashboard(f: &mut Frame, app: &mut App) {
     f.render_widget(title, chunks[0]);
 
     // Sandbox list
-    if app.sandboxes.is_empty() {
+    if app.loading_rx.is_some() {
+        let loading = Paragraph::new("\n  Loading sandboxes...")
+            .block(Block::default().borders(Borders::ALL));
+        f.render_widget(loading, chunks[1]);
+    } else if app.sandboxes.is_empty() {
         let empty = Paragraph::new("\n  No sandboxes found.\n\n  Press n to create one.")
             .block(Block::default().borders(Borders::ALL));
         f.render_widget(empty, chunks[1]);
@@ -1647,8 +1700,12 @@ fn handle_push_key(app: &mut App, key: KeyCode) {
     }
 }
 
-/// Returns Some(session) if we should switch to a tmux session and exit.
-fn handle_dashboard_key(app: &mut App, key: KeyCode, mods: KeyModifiers) -> Option<String> {
+/// Persistent-mode variant: returns `PersistentAction` instead of a session string.
+fn handle_dashboard_key_persistent(
+    app: &mut App,
+    key: KeyCode,
+    mods: KeyModifiers,
+) -> Option<PersistentAction> {
     let _ = mods;
 
     // Delete confirmation active
@@ -1675,7 +1732,7 @@ fn handle_dashboard_key(app: &mut App, key: KeyCode, mods: KeyModifiers) -> Opti
     }
 
     match key {
-        KeyCode::Char('q') | KeyCode::Esc => return Some(String::new()), // empty = just quit
+        KeyCode::Char('q') | KeyCode::Esc => return Some(PersistentAction::Quit),
         KeyCode::Up | KeyCode::Char('k') => {
             let n = app.sandboxes.len();
             if n > 0 {
@@ -1695,10 +1752,8 @@ fn handle_dashboard_key(app: &mut App, key: KeyCode, mods: KeyModifiers) -> Opti
                 let name = sb.name.clone();
                 let session = tmux_session(&name);
                 if sb.tmux_active {
-                    return Some(session);
+                    return Some(PersistentAction::SwitchTo(session));
                 } else {
-                    // Resume the sandbox in a background thread — avoid blocking
-                    // the TUI and avoid println! from ensure_running etc.
                     app.spawn_working_op(
                         format!("Resuming sandbox '{}'...", name),
                         move || {
@@ -1885,7 +1940,36 @@ fn centered_rect(percent_x: u16, height: u16, r: Rect) -> Rect {
 
 // ── Entry point ───────────────────────────────────────────────────────────────
 
+/// `tmux-sandbox ui` — launcher mode.
+///
+/// If the persistent UI session already exists, switch to it.
+/// Otherwise, create it and run `tmux-sandbox ui --run` inside it.
 pub fn cmd_ui() -> Result<()> {
+    if tmux::has_session(UI_SESSION) {
+        tmux::switch_or_attach(UI_SESSION);
+        return Ok(());
+    }
+
+    // Create the persistent session and run the TUI inside it.
+    tmux::new_session(UI_SESSION);
+    tmux::rename_window(UI_SESSION, 1, "ui");
+    // Launch the TUI process inside the new window.
+    let exe = std::env::current_exe()
+        .unwrap_or_else(|_| std::path::PathBuf::from("tmux-sandbox"));
+    tmux::send_keys(
+        &format!("{}:1.1", UI_SESSION),
+        &format!("{} ui --run", exe.display()),
+    );
+    tmux::switch_or_attach(UI_SESSION);
+    Ok(())
+}
+
+/// `tmux-sandbox ui --run` — persistent TUI mode.
+///
+/// Runs the TUI in a persistent loop. When the user opens a sandbox, the
+/// tmux client is switched to that session while the TUI process stays alive.
+/// Pressing q kills the UI session and exits.
+pub fn cmd_ui_run() -> Result<()> {
     // Setup terminal
     enable_raw_mode()?;
     let mut stdout = io::stdout();
@@ -1894,31 +1978,24 @@ pub fn cmd_ui() -> Result<()> {
     let mut terminal = Terminal::new(backend)?;
 
     let mut app = App::new();
-    let result = run_app(&mut terminal, &mut app);
+    let result = run_app_persistent(&mut terminal, &mut app);
 
     // Restore terminal
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
     terminal.show_cursor()?;
 
-    // Propagate any internal error
-    let switch_to = result?;
-
-    // Switch tmux session if requested
-    if let Some(session) = switch_to {
-        if !session.is_empty() {
-            tmux::switch_or_attach(&session);
-        }
-    }
-
-    Ok(())
+    result
 }
 
-fn run_app(
+fn run_app_persistent(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     app: &mut App,
-) -> Result<Option<String>> {
+) -> Result<()> {
     loop {
+        // Poll background loads / refreshes
+        app.poll_loading();
+
         // Poll output channel if on Output screen
         let switch_target = if app.screen == Screen::Output {
             app.poll_output()
@@ -1939,16 +2016,24 @@ fn run_app(
         // Poll background working op (delete / save / recreate / resume)
         if let Some(session) = app.poll_working_op() {
             terminal.draw(|f| render(f, app))?;
-            return Ok(Some(session));
+            // Switch to the sandbox session, stay alive in background.
+            tmux::switch_or_attach(&session);
+            // Refresh list while the user is away.
+            app.start_refresh();
+            continue;
         }
 
         terminal.draw(|f| render(f, app))?;
 
-        // If create succeeded, exit immediately to switch
+        // If create succeeded, switch to the new sandbox session.
         if let Some(session) = switch_target {
             // Brief pause to let user read the "Done!" message
             std::thread::sleep(Duration::from_millis(800));
-            return Ok(Some(session));
+            terminal.draw(|f| render(f, app))?;
+            tmux::switch_or_attach(&session);
+            app.screen = Screen::Dashboard;
+            app.start_refresh();
+            continue;
         }
 
         if event::poll(Duration::from_millis(100))? {
@@ -1956,15 +2041,25 @@ fn run_app(
                 let code = key.code;
                 let mods = key.modifiers;
 
-                // Global: Ctrl-C always quits
+                // Global: Ctrl-C quits and kills the UI session
                 if code == KeyCode::Char('c') && mods.contains(KeyModifiers::CONTROL) {
-                    return Ok(None);
+                    tmux::kill_session(UI_SESSION);
+                    return Ok(());
                 }
 
                 match app.screen {
                     Screen::Dashboard => {
-                        if let Some(target) = handle_dashboard_key(app, code, mods) {
-                            return Ok(if target.is_empty() { None } else { Some(target) });
+                        if let Some(action) = handle_dashboard_key_persistent(app, code, mods) {
+                            match action {
+                                PersistentAction::Quit => {
+                                    tmux::kill_session(UI_SESSION);
+                                    return Ok(());
+                                }
+                                PersistentAction::SwitchTo(session) => {
+                                    tmux::switch_or_attach(&session);
+                                    app.start_refresh();
+                                }
+                            }
                         }
                     }
                     Screen::Create => handle_create_key(app, code, mods),
@@ -1975,4 +2070,10 @@ fn run_app(
             }
         }
     }
+}
+
+/// Actions returned by `handle_dashboard_key_persistent`.
+enum PersistentAction {
+    Quit,
+    SwitchTo(String),
 }
