@@ -86,7 +86,7 @@ fn install() -> Result<(), DynError> {
     }
 
     // --- install sandbox policy ---
-    install_sandbox_policy(&workspace_root)?;
+    // install_sandbox_policy(&workspace_root)?;
 
     // --- install shell completions ---
     install_completions(&binary_dst)?;
