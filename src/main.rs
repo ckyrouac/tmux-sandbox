@@ -64,13 +64,7 @@ fn main() {
         Some("saveall") => cmd::saveall::cmd_saveall(),
         Some("recreate") => cmd::recreate::cmd_recreate(&args[1..]),
         Some("list") => cmd::list::cmd_list(),
-        Some("ui") => {
-            if args.get(1).map(|s| s.as_str()) == Some("--run") {
-                cmd::ui::cmd_ui_run()
-            } else {
-                cmd::ui::cmd_ui()
-            }
-        }
+        Some("ui") => cmd::ui::cmd_ui(),
         Some("completions") => cmd::completions::cmd_completions(&args[1..]),
         _ => cmd::create::cmd_create(&args),
     };

@@ -21,9 +21,6 @@ use ratatui::{
 use crate::name::{tmux_session, validate_name};
 use crate::sandbox::{agent, core, metadata, provider, pull, push, tmux};
 
-/// The tmux session name for the persistent TUI window.
-const UI_SESSION: &str = "sandbox/ui";
-
 // ── Data ─────────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
@@ -1700,12 +1697,7 @@ fn handle_push_key(app: &mut App, key: KeyCode) {
     }
 }
 
-/// Persistent-mode variant: returns `PersistentAction` instead of a session string.
-fn handle_dashboard_key_persistent(
-    app: &mut App,
-    key: KeyCode,
-    mods: KeyModifiers,
-) -> Option<PersistentAction> {
+fn handle_dashboard_key(app: &mut App, key: KeyCode, mods: KeyModifiers) -> Option<String> {
     let _ = mods;
 
     // Delete confirmation active
@@ -1732,7 +1724,7 @@ fn handle_dashboard_key_persistent(
     }
 
     match key {
-        KeyCode::Char('q') | KeyCode::Esc => return Some(PersistentAction::Quit),
+        KeyCode::Char('q') | KeyCode::Esc => return Some(String::new()), // empty = just quit
         KeyCode::Up | KeyCode::Char('k') => {
             let n = app.sandboxes.len();
             if n > 0 {
@@ -1752,8 +1744,10 @@ fn handle_dashboard_key_persistent(
                 let name = sb.name.clone();
                 let session = tmux_session(&name);
                 if sb.tmux_active {
-                    return Some(PersistentAction::SwitchTo(session));
+                    return Some(session);
                 } else {
+                    // Resume the sandbox in a background thread — avoid blocking
+                    // the TUI and avoid println! from ensure_running etc.
                     app.spawn_working_op(
                         format!("Resuming sandbox '{}'...", name),
                         move || {
@@ -1940,36 +1934,7 @@ fn centered_rect(percent_x: u16, height: u16, r: Rect) -> Rect {
 
 // ── Entry point ───────────────────────────────────────────────────────────────
 
-/// `tmux-sandbox ui` — launcher mode.
-///
-/// If the persistent UI session already exists, switch to it.
-/// Otherwise, create it and run `tmux-sandbox ui --run` inside it.
 pub fn cmd_ui() -> Result<()> {
-    if tmux::has_session(UI_SESSION) {
-        tmux::switch_or_attach(UI_SESSION);
-        return Ok(());
-    }
-
-    // Create the persistent session and run the TUI inside it.
-    tmux::new_session(UI_SESSION);
-    tmux::rename_window(UI_SESSION, 1, "ui");
-    // Launch the TUI process inside the new window.
-    let exe = std::env::current_exe()
-        .unwrap_or_else(|_| std::path::PathBuf::from("tmux-sandbox"));
-    tmux::send_keys(
-        &format!("{}:1.1", UI_SESSION),
-        &format!("{} ui --run", exe.display()),
-    );
-    tmux::switch_or_attach(UI_SESSION);
-    Ok(())
-}
-
-/// `tmux-sandbox ui --run` — persistent TUI mode.
-///
-/// Runs the TUI in a persistent loop. When the user opens a sandbox, the
-/// tmux client is switched to that session while the TUI process stays alive.
-/// Pressing q kills the UI session and exits.
-pub fn cmd_ui_run() -> Result<()> {
     // Setup terminal
     enable_raw_mode()?;
     let mut stdout = io::stdout();
@@ -1978,20 +1943,30 @@ pub fn cmd_ui_run() -> Result<()> {
     let mut terminal = Terminal::new(backend)?;
 
     let mut app = App::new();
-    let result = run_app_persistent(&mut terminal, &mut app);
+    let result = run_app(&mut terminal, &mut app);
 
     // Restore terminal
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
     terminal.show_cursor()?;
 
-    result
+    // Propagate any internal error
+    let switch_to = result?;
+
+    // Switch tmux session if requested
+    if let Some(session) = switch_to {
+        if !session.is_empty() {
+            tmux::switch_or_attach(&session);
+        }
+    }
+
+    Ok(())
 }
 
-fn run_app_persistent(
+fn run_app(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     app: &mut App,
-) -> Result<()> {
+) -> Result<Option<String>> {
     loop {
         // Poll background loads / refreshes
         app.poll_loading();
@@ -2016,24 +1991,16 @@ fn run_app_persistent(
         // Poll background working op (delete / save / recreate / resume)
         if let Some(session) = app.poll_working_op() {
             terminal.draw(|f| render(f, app))?;
-            // Switch to the sandbox session, stay alive in background.
-            tmux::switch_or_attach(&session);
-            // Refresh list while the user is away.
-            app.start_refresh();
-            continue;
+            return Ok(Some(session));
         }
 
         terminal.draw(|f| render(f, app))?;
 
-        // If create succeeded, switch to the new sandbox session.
+        // If create succeeded, exit immediately to switch
         if let Some(session) = switch_target {
             // Brief pause to let user read the "Done!" message
             std::thread::sleep(Duration::from_millis(800));
-            terminal.draw(|f| render(f, app))?;
-            tmux::switch_or_attach(&session);
-            app.screen = Screen::Dashboard;
-            app.start_refresh();
-            continue;
+            return Ok(Some(session));
         }
 
         if event::poll(Duration::from_millis(100))? {
@@ -2041,25 +2008,15 @@ fn run_app_persistent(
                 let code = key.code;
                 let mods = key.modifiers;
 
-                // Global: Ctrl-C quits and kills the UI session
+                // Global: Ctrl-C always quits
                 if code == KeyCode::Char('c') && mods.contains(KeyModifiers::CONTROL) {
-                    tmux::kill_session(UI_SESSION);
-                    return Ok(());
+                    return Ok(None);
                 }
 
                 match app.screen {
                     Screen::Dashboard => {
-                        if let Some(action) = handle_dashboard_key_persistent(app, code, mods) {
-                            match action {
-                                PersistentAction::Quit => {
-                                    tmux::kill_session(UI_SESSION);
-                                    return Ok(());
-                                }
-                                PersistentAction::SwitchTo(session) => {
-                                    tmux::switch_or_attach(&session);
-                                    app.start_refresh();
-                                }
-                            }
+                        if let Some(target) = handle_dashboard_key(app, code, mods) {
+                            return Ok(if target.is_empty() { None } else { Some(target) });
                         }
                     }
                     Screen::Create => handle_create_key(app, code, mods),
@@ -2072,8 +2029,3 @@ fn run_app_persistent(
     }
 }
 
-/// Actions returned by `handle_dashboard_key_persistent`.
-enum PersistentAction {
-    Quit,
-    SwitchTo(String),
-}
