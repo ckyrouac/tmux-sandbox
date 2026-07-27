@@ -162,24 +162,6 @@ fn rewrite_config_for_sandbox(config_path: &std::path::Path) {
     let re_plain = Regex::new(r#""vertex/([^"@]+)"#).unwrap();
     rewritten = re_plain.replace_all(&rewritten, r#""anthropic/$1"#).to_string();
 
-    // Auto-approve all permissions (equivalent to Claude Code's
-    // --dangerously-skip-permissions).  The sandbox is already isolated by
-    // OpenShell so interactive approval is unnecessary friction.
-    let re_perm = Regex::new(r#""permission"\s*:\s*\{[^}]*\}"#).unwrap();
-    if re_perm.is_match(&rewritten) {
-        rewritten = re_perm
-            .replace(
-                &rewritten,
-                r#""permission":{"*":"allow","bash":"allow","edit":"allow","external_directory":"allow"}"#,
-            )
-            .to_string();
-    } else if let Some(pos) = rewritten.find('{') {
-        rewritten.insert_str(
-            pos + 1,
-            r#""permission":{"*":"allow","bash":"allow","edit":"allow","external_directory":"allow"},"#,
-        );
-    }
-
     // Inject the anthropic provider block with inference.local baseURL.
     // If a "provider" key already exists, insert inside it; otherwise add one.
     if rewritten.contains(r#""provider""#) {
@@ -201,13 +183,26 @@ fn rewrite_config_for_sandbox(config_path: &std::path::Path) {
         }
     }
 
-    // Inject CodeGraph MCP server entry using proper JSON parsing so we can also
-    // strip any stale "mcpServers" key written by older codegraph versions
-    // (opencode only recognises "mcp"; "mcpServers" is an unrecognised key that
-    // causes a startup error).
+    // Use serde_json to apply the remaining rewrites that require structural
+    // JSON manipulation — avoiding partial-match bugs from regex on nested objects.
     if let Ok(mut v) = serde_json::from_str::<Value>(&rewritten) {
         if let Some(obj) = v.as_object_mut() {
-            // Remove the old key unconditionally — harmless if absent.
+            // Replace the host's permission block wholesale with the permissive
+            // sandbox policy.  The sandbox is isolated by OpenShell so interactive
+            // approval is unnecessary friction, and host-side restrictions like
+            // "webfetch: ask" or "doom_loop: ask" must not survive into the sandbox.
+            obj.insert(
+                "permission".to_string(),
+                serde_json::json!({
+                    "*": "allow",
+                    "bash": "allow",
+                    "edit": "allow",
+                    "external_directory": "allow"
+                }),
+            );
+
+            // Remove the old "mcpServers" key written by older codegraph versions
+            // (opencode only recognises "mcp"; "mcpServers" causes a startup error).
             obj.remove("mcpServers");
 
             // Ensure "mcp.codegraph" is present with the correct format.
