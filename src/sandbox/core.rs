@@ -101,16 +101,20 @@ pub fn create_sandbox(params: &CreateParams, log: impl Fn(&str)) -> anyhow::Resu
     }
 
     // Run `codegraph init` in each project directory to build the code graph.
-    // This must run after all projects are uploaded so cross-project references
-    // resolve correctly. Failures are non-fatal — codegraph can be re-run
-    // manually inside the sandbox.
+    // Must run after all projects are uploaded so the files are in place.
+    // CODEGRAPH_NO_DAEMON=1 prevents codegraph from spawning a background watcher
+    // process, which would keep the SSH connection open indefinitely.
+    // Failures are logged but non-fatal — codegraph can be re-run manually.
     for project in &params.projects {
         let project_path = format!("{}/{}", config::SANDBOX_MOUNT, project);
         log(&format!("Initializing codegraph for {}...", project));
-        sandbox_provider.run_cmd_silent(
+        let ok = sandbox_provider.run_cmd(
             &params.name,
-            &format!("cd {} && codegraph init --yes 2>/dev/null || true", project_path),
+            &format!("CODEGRAPH_NO_DAEMON=1 codegraph init {}", project_path),
         );
+        if !ok {
+            log(&format!("Warning: codegraph init failed for {}", project));
+        }
     }
 
     // Upload API credentials and agent config
