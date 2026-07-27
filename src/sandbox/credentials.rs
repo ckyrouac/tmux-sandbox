@@ -63,9 +63,13 @@ pub fn upload_credentials(provider: &dyn SandboxProvider, name: &str) {
     // Route opencode through the headroom context-compression proxy.
     // Headroom listens on localhost:8787 and forwards (compressed) requests to
     // inference.local (the OpenShell gateway).  The proxy is started at login
-    // in bash_profile with ANTHROPIC_BASE_URL=https://inference.local so it
-    // knows where the real upstream is.
-    let _ = writeln!(f, "export ANTHROPIC_BASE_URL=\"http://localhost:8787\"");
+    // in bash_profile with ANTHROPIC_TARGET_API_URL=https://inference.local so
+    // it knows where the real upstream is.
+    // The /v1 suffix is required: the opencode Anthropic SDK resolves baseURL
+    // from ANTHROPIC_BASE_URL first (env wins over config), then appends
+    // /messages — so the env var must include /v1 or requests land on
+    // /messages instead of /v1/messages, missing headroom's route.
+    let _ = writeln!(f, "export ANTHROPIC_BASE_URL=\"http://localhost:8787/v1\"");
     let _ = writeln!(f, "export ANTHROPIC_API_KEY=unused");
     let _ = writeln!(f, "export CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1");
 
