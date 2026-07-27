@@ -29,3 +29,8 @@ pub fn sandbox_policy() -> PathBuf {
     }
     home_dir().join(".local/share/tmux-sandbox/sandbox-policy.yaml")
 }
+
+/// Path to the UI sandbox list cache file.
+pub fn ui_cache_path() -> PathBuf {
+    home_dir().join(".local/share/tmux-sandbox/ui-cache.json")
+}

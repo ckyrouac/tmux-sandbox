@@ -18,15 +18,16 @@ use ratatui::{
     Frame, Terminal,
 };
 
+use crate::config;
 use crate::name::{tmux_session, validate_name};
 use crate::sandbox::{agent, core, metadata, provider, pull, push, tmux};
 
 // ── Data ─────────────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct SandboxInfo {
     name: String,
-    provider_status: &'static str,
+    provider_status: String,
     agent: String,
     tmux_active: bool,
     projects: Vec<String>,
@@ -45,7 +46,7 @@ fn load_sandboxes() -> Vec<SandboxInfo> {
         let agent_display = agent::provider::create_agent(&agent_type)
             .map(|a| a.agent_type().to_string())
             .unwrap_or_else(|_| format!("{}(?)", agent_type));
-        let prov_status = prov.status(&name);
+        let prov_status = prov.status(&name).to_string();
         let session = tmux_session(&name);
         let tmux_active = tmux::has_session(&session);
         let projects = metadata::read_projects(&name);
@@ -58,6 +59,24 @@ fn load_sandboxes() -> Vec<SandboxInfo> {
         });
     }
     result
+}
+
+/// Load the cached sandbox list from disk, if available.
+fn load_cached_sandboxes() -> Option<Vec<SandboxInfo>> {
+    let path = config::ui_cache_path();
+    let data = std::fs::read_to_string(&path).ok()?;
+    serde_json::from_str(&data).ok()
+}
+
+/// Write the sandbox list to the disk cache.
+fn save_sandbox_cache(sandboxes: &[SandboxInfo]) {
+    let path = config::ui_cache_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(data) = serde_json::to_string(sandboxes) {
+        let _ = std::fs::write(&path, data);
+    }
 }
 
 // ── Screens ───────────────────────────────────────────────────────────────────
@@ -204,7 +223,14 @@ struct App {
 
 impl App {
     fn new() -> Self {
-        // Kick off sandbox loading in the background so the TUI appears immediately.
+        // Seed with the on-disk cache so the list is visible immediately.
+        let cached = load_cached_sandboxes().unwrap_or_default();
+        let mut dashboard_state = ListState::default();
+        if !cached.is_empty() {
+            dashboard_state.select(Some(0));
+        }
+
+        // Kick off a fresh load in the background to replace the cached data.
         let (load_tx, load_rx) = mpsc::channel::<Vec<SandboxInfo>>();
         thread::spawn(move || {
             let _ = load_tx.send(load_sandboxes());
@@ -225,8 +251,8 @@ impl App {
 
         App {
             screen: Screen::Dashboard,
-            sandboxes: Vec::new(),
-            dashboard_state: ListState::default(),
+            sandboxes: cached,
+            dashboard_state,
             confirm_delete: None,
             loading_rx: Some(load_rx),
             refresh_rx: None,
@@ -304,12 +330,14 @@ impl App {
         if let Some(rx) = &self.loading_rx {
             if let Ok(sandboxes) = rx.try_recv() {
                 self.loading_rx = None;
+                save_sandbox_cache(&sandboxes);
                 self.apply_sandboxes(sandboxes);
             }
         }
         if let Some(rx) = &self.refresh_rx {
             if let Ok(sandboxes) = rx.try_recv() {
                 self.refresh_rx = None;
+                save_sandbox_cache(&sandboxes);
                 self.apply_sandboxes(sandboxes);
             }
         }
@@ -845,19 +873,20 @@ fn render_dashboard(f: &mut Frame, app: &mut App) {
         ])
         .split(area);
 
-    // Title bar
+    // Title bar — show a refreshing indicator while the background load is in flight
+    let refreshing = app.loading_rx.is_some() || app.refresh_rx.is_some();
     let title = Paragraph::new(Line::from(vec![
         Span::styled(" Sandboxes", Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled(
+            if refreshing { "  refreshing..." } else { "" },
+            Style::default().fg(Color::DarkGray),
+        ),
     ]))
     .style(Style::default().bg(Color::DarkGray).fg(Color::White));
     f.render_widget(title, chunks[0]);
 
     // Sandbox list
-    if app.loading_rx.is_some() {
-        let loading = Paragraph::new("\n  Loading sandboxes...")
-            .block(Block::default().borders(Borders::ALL));
-        f.render_widget(loading, chunks[1]);
-    } else if app.sandboxes.is_empty() {
+    if app.sandboxes.is_empty() {
         let empty = Paragraph::new("\n  No sandboxes found.\n\n  Press n to create one.")
             .block(Block::default().borders(Borders::ALL));
         f.render_widget(empty, chunks[1]);
@@ -866,7 +895,7 @@ fn render_dashboard(f: &mut Frame, app: &mut App) {
             .sandboxes
             .iter()
             .map(|s| {
-                let prov_style = match s.provider_status {
+                let prov_style = match s.provider_status.as_str() {
                     "running" => Style::default().fg(Color::Green),
                     "exists" => Style::default().fg(Color::Yellow),
                     _ => Style::default().fg(Color::DarkGray),
