@@ -201,24 +201,21 @@ fn rewrite_config_for_sandbox(config_path: &std::path::Path) {
     }
 
     // Inject CodeGraph MCP server entry if not already present.
-    // codegraph install writes this into the image's opencode.json, but the
+    // `codegraph install` writes this into the image's opencode.json, but the
     // host config uploaded at sandbox creation time won't have it — so we
     // always ensure it's present after the rewrite.
+    // opencode uses "mcp" (not "mcpServers") with type "local" and command as an array.
     if !rewritten.contains(r#""codegraph""#) {
-        let codegraph_mcp = r#","mcpServers":{"codegraph":{"type":"stdio","command":"codegraph","args":["serve","--mcp"]}}"#;
-        if rewritten.contains(r#""mcpServers""#) {
-            // mcpServers block already exists — insert codegraph entry inside it
-            let re_mcp = Regex::new(r#""mcpServers"\s*:\s*\{"#).unwrap();
-            rewritten = re_mcp
-                .replace(
-                    &rewritten,
-                    r#""mcpServers":{"codegraph":{"type":"stdio","command":"codegraph","args":["serve","--mcp"]},"#,
-                )
-                .to_string();
+        let codegraph_entry = r#""codegraph":{"type":"local","command":["codegraph","serve","--mcp"],"enabled":true}"#;
+        if rewritten.contains(r#""mcp""#) {
+            // mcp block already exists — insert codegraph entry inside it
+            let re_mcp = Regex::new(r#""mcp"\s*:\s*\{"#).unwrap();
+            let replacement = format!(r#""mcp":{{{codegraph_entry},"#);
+            rewritten = re_mcp.replace(&rewritten, replacement.as_str()).to_string();
         } else {
-            // No mcpServers block — add one before the closing brace
+            // No mcp block — add one before the closing brace
             if let Some(pos) = rewritten.rfind('}') {
-                rewritten.insert_str(pos, codegraph_mcp);
+                rewritten.insert_str(pos, &format!(r#","mcp":{{{codegraph_entry}}}"#));
             }
         }
     }
