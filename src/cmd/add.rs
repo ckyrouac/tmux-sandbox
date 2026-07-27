@@ -1,5 +1,6 @@
 use anyhow::bail;
 
+use crate::config;
 use crate::name::validate_name;
 use crate::sandbox::{metadata, projects, provider};
 
@@ -65,6 +66,21 @@ pub fn cmd_add(args: &[String]) -> anyhow::Result<()> {
 
     if upload_success == 0 {
         bail!("all project uploads failed");
+    }
+
+    // Run `codegraph init` in each newly added project directory.
+    // CODEGRAPH_NO_DAEMON=1 prevents codegraph from spawning a background
+    // watcher process that would keep the SSH connection open indefinitely.
+    for project in &selected {
+        println!("Initializing codegraph for {}...", project);
+        let project_path = format!("{}/{}", config::SANDBOX_MOUNT, project);
+        let ok = prov.run_cmd(
+            name,
+            &format!("CODEGRAPH_NO_DAEMON=1 codegraph init {}", project_path),
+        );
+        if !ok {
+            eprintln!("Warning: codegraph init failed for {}", project);
+        }
     }
 
     // Append new projects to metadata file
