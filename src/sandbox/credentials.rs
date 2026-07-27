@@ -62,9 +62,7 @@ pub fn upload_credentials(provider: &dyn SandboxProvider, name: &str) {
     let _ = writeln!(f, "export BROWSER=echo");
     // Route opencode through the headroom context-compression proxy.
     // Headroom listens on localhost:8787 and forwards (compressed) requests to
-    // inference.local (the OpenShell gateway).  The proxy is started at login
-    // in bash_profile with ANTHROPIC_TARGET_API_URL=https://inference.local so
-    // it knows where the real upstream is.
+    // inference.local (the OpenShell gateway).
     // The /v1 suffix is required: the opencode Anthropic SDK resolves baseURL
     // from ANTHROPIC_BASE_URL first (env wins over config), then appends
     // /messages — so the env var must include /v1 or requests land on
@@ -77,6 +75,21 @@ pub fn upload_credentials(provider: &dyn SandboxProvider, name: &str) {
     for (key, value) in &env_vars {
         let _ = writeln!(f, "export {}='{}'", key, value);
     }
+
+    // Start (or restart) the headroom proxy so it always points at inference.local.
+    // This runs on every shell login via .sandbox-env, which is re-uploaded by
+    // tmux-sandbox on every create/resume — ensuring the correct --anthropic-api-url
+    // is always in effect even if the image's bash_profile started an old instance.
+    // The restart is unconditional so a stale proxy from a previous image is replaced.
+    let _ = writeln!(f, "pkill -f 'headroom proxy' 2>/dev/null; sleep 0.2");
+    let _ = writeln!(
+        f,
+        "nohup \"$HOME/.local/bin/headroom\" proxy --port 8787 \
+         --anthropic-api-url \"https://inference.local\" \
+         --no-subscription-tracking \
+         > /tmp/headroom.log 2>&1 &"
+    );
+
     drop(f);
 
     // Upload env file
