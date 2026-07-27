@@ -145,6 +145,8 @@ Use `opencode --continue` (or `-c`) to resume the last session after a sandbox r
 ///    The baseURL must include `/v1` because the Anthropic SDK in opencode
 ///    appends `/messages` directly — the gateway router only matches
 ///    `/v1/messages`.
+/// 3. Inject the CodeGraph MCP server entry so agents can use the code graph
+///    even when the host config does not include it.
 fn rewrite_config_for_sandbox(config_path: &std::path::Path) {
     let Ok(content) = fs::read_to_string(config_path) else {
         return;
@@ -195,6 +197,29 @@ fn rewrite_config_for_sandbox(config_path: &std::path::Path) {
                 pos,
                 r#","provider":{"anthropic":{"options":{"baseURL":"https://inference.local/v1"}}}"#,
             );
+        }
+    }
+
+    // Inject CodeGraph MCP server entry if not already present.
+    // codegraph install writes this into the image's opencode.json, but the
+    // host config uploaded at sandbox creation time won't have it — so we
+    // always ensure it's present after the rewrite.
+    if !rewritten.contains(r#""codegraph""#) {
+        let codegraph_mcp = r#","mcpServers":{"codegraph":{"type":"stdio","command":"codegraph","args":["serve","--mcp"]}}"#;
+        if rewritten.contains(r#""mcpServers""#) {
+            // mcpServers block already exists — insert codegraph entry inside it
+            let re_mcp = Regex::new(r#""mcpServers"\s*:\s*\{"#).unwrap();
+            rewritten = re_mcp
+                .replace(
+                    &rewritten,
+                    r#""mcpServers":{"codegraph":{"type":"stdio","command":"codegraph","args":["serve","--mcp"]},"#,
+                )
+                .to_string();
+        } else {
+            // No mcpServers block — add one before the closing brace
+            if let Some(pos) = rewritten.rfind('}') {
+                rewritten.insert_str(pos, codegraph_mcp);
+            }
         }
     }
 

@@ -100,6 +100,19 @@ pub fn create_sandbox(params: &CreateParams, log: impl Fn(&str)) -> anyhow::Resu
         bail!("all project uploads failed");
     }
 
+    // Run `codegraph init` in each project directory to build the code graph.
+    // This must run after all projects are uploaded so cross-project references
+    // resolve correctly. Failures are non-fatal — codegraph can be re-run
+    // manually inside the sandbox.
+    for project in &params.projects {
+        let project_path = format!("{}/{}", config::SANDBOX_MOUNT, project);
+        log(&format!("Initializing codegraph for {}...", project));
+        sandbox_provider.run_cmd_silent(
+            &params.name,
+            &format!("cd {} && codegraph init --yes 2>/dev/null || true", project_path),
+        );
+    }
+
     // Upload API credentials and agent config
     log("Uploading credentials...");
     credentials::upload_credentials(&*sandbox_provider, &params.name);
