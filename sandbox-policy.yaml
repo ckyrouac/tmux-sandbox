@@ -95,6 +95,11 @@ network_policies:
       - path: /usr/local/bin/opencode
       - path: /usr/bin/node
       - path: /usr/bin/node-22
+      # headroom proxy binary (uv tool install puts it here for the sandbox user)
+      - path: /sandbox/.local/bin/headroom
+      # Python interpreter that headroom runs under
+      - path: /sandbox/.local/share/uv/tools/headroom-ai/bin/python3
+      - path: /sandbox/.local/share/uv/tools/headroom-ai/bin/python
   github_rest_api:
     name: github-rest-api
     endpoints:
