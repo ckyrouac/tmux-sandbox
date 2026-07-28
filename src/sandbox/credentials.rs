@@ -76,7 +76,9 @@ pub fn upload_credentials(provider: &dyn SandboxProvider, name: &str, headroom: 
         let _ = writeln!(f, "export ANTHROPIC_BASE_URL=\"http://localhost:8787/v1\"");
     } else {
         // No headroom — point directly at the inference gateway.
-        let _ = writeln!(f, "export ANTHROPIC_BASE_URL=\"https://inference.local/v1\"");
+        // No /v1 suffix: the gateway's inference proxy serves at the root,
+        // so the SDK appends /messages to get /messages (not /v1/messages).
+        let _ = writeln!(f, "export ANTHROPIC_BASE_URL=\"https://inference.local\"");
     }
     let _ = writeln!(f, "export ANTHROPIC_API_KEY=unused");
     let _ = writeln!(f, "export CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1");

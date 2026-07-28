@@ -160,9 +160,10 @@ fn rewrite_config_for_sandbox(config_path: &std::path::Path, headroom: bool) {
         return;
     };
 
-    // Normalise "vertex/" model prefixes to "anthropic/" on raw strings first,
-    // before parsing, because the model IDs appear as JSON string values and
-    // the regex is simpler and safer than walking the whole AST.
+    // Normalise "vertex/" and "google-vertex/" model prefixes to "anthropic/"
+    // on raw strings first, before parsing, because the model IDs appear as
+    // JSON string values and the regex is simpler and safer than walking the
+    // whole AST.
     //
     // "vertex/claude-opus-4-5@20251101" → "anthropic/claude-opus-4-5-20251101"
     let re = Regex::new(r#""vertex/([^"@]+)@([^"]+)"#).unwrap();
@@ -170,6 +171,11 @@ fn rewrite_config_for_sandbox(config_path: &std::path::Path, headroom: bool) {
     // "vertex/claude-3-5-sonnet" → "anthropic/claude-3-5-sonnet"  (no @ suffix)
     let re_plain = Regex::new(r#""vertex/([^"@]+)"#).unwrap();
     let normalised = re_plain.replace_all(&normalised, r#""anthropic/$1"#).to_string();
+    // "google-vertex/gemini-flash-latest" → "anthropic/gemini-flash-latest"
+    let re_gv = Regex::new(r#""google-vertex/([^"@]+)@([^"]+)"#).unwrap();
+    let normalised = re_gv.replace_all(&normalised, r#""anthropic/$1-$2"#).to_string();
+    let re_gv_plain = Regex::new(r#""google-vertex/([^"@]+)"#).unwrap();
+    let normalised = re_gv_plain.replace_all(&normalised, r#""anthropic/$1"#).to_string();
 
     // Parse once, then do all structural rewrites via the JSON AST so that
     // none of them can produce malformed JSON that would cause a later parse
@@ -187,9 +193,13 @@ fn rewrite_config_for_sandbox(config_path: &std::path::Path, headroom: bool) {
     // directly at the inference gateway.  Keep any other provider entries
     // the host may have added so the config stays valid.
     let base_url = if headroom {
+        // Headroom requires /v1 so the SDK hits /v1/messages (headroom's route).
         "http://localhost:8787/v1"
     } else {
-        "https://inference.local/v1"
+        // The gateway's inference proxy serves at the root; the SDK appends
+        // /messages directly.  Note: ANTHROPIC_BASE_URL (env var) overrides
+        // this config value, but we keep them consistent.
+        "https://inference.local"
     };
     let anthropic_provider = serde_json::json!({
         "options": {
