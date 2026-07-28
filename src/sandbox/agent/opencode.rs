@@ -196,10 +196,10 @@ fn rewrite_config_for_sandbox(config_path: &std::path::Path, headroom: bool) {
         // Headroom requires /v1 so the SDK hits /v1/messages (headroom's route).
         "http://localhost:8787/v1"
     } else {
-        // The gateway's inference proxy serves at the root; the SDK appends
-        // /messages directly.  Note: ANTHROPIC_BASE_URL (env var) overrides
-        // this config value, but we keep them consistent.
-        "https://inference.local"
+        // The gateway's inference proxy routes /v1/messages to Vertex AI.
+        // The Anthropic SDK appends /messages to the baseURL, so including
+        // /v1 here produces /v1/messages which the gateway expects.
+        "https://inference.local/v1"
     };
     let anthropic_provider = serde_json::json!({
         "options": {
