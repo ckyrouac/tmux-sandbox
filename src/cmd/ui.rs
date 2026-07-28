@@ -399,7 +399,7 @@ impl App {
             agent_type,
             projects: selected_projects,
             prompt: self.form_prompt.clone(),
-            headroom: true,
+            headroom: false,
         };
 
         let session = tmux_session(&params.name);

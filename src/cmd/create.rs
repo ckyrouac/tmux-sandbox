@@ -12,10 +12,10 @@ pub fn cmd_create(args: &[String]) -> anyhow::Result<()> {
     let mut name = String::new();
     let mut initial_prompt = String::new();
     let mut agent_type = String::new();
-    let mut no_headroom = false;
+    let mut headroom = false;
     let mut cli_projects: Vec<String> = Vec::new();
 
-    // Parse arguments: [name] [--agent AGENT] [--prompt TEXT] [--no-headroom] [-- PROJECT ...]
+    // Parse arguments: [name] [--agent AGENT] [--prompt TEXT] [--headroom] [-- PROJECT ...]
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -35,8 +35,8 @@ pub fn cmd_create(args: &[String]) -> anyhow::Result<()> {
                     i += 1;
                 }
             }
-            "--no-headroom" => {
-                no_headroom = true;
+            "--headroom" => {
+                headroom = true;
                 i += 1;
             }
             "--" => {
@@ -181,7 +181,7 @@ pub fn cmd_create(args: &[String]) -> anyhow::Result<()> {
         agent_type,
         projects: selected,
         prompt,
-        headroom: !no_headroom,
+        headroom,
     };
 
     core::create_sandbox(&params, |msg| println!("{}", msg))?;

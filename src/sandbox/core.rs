@@ -16,7 +16,7 @@ pub struct CreateParams {
     pub projects: Vec<String>,
     pub prompt: String,
     /// When true, route traffic through the headroom context-compression proxy.
-    /// Defaults to true; set to false with `--no-headroom`.
+    /// Defaults to false; opt in with `--headroom`.
     pub headroom: bool,
 }
 

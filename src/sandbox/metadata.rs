@@ -40,12 +40,12 @@ pub fn write_agent(name: &str, agent_type: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Read whether the headroom proxy is enabled for a sandbox. Defaults to true.
+/// Read whether the headroom proxy is enabled for a sandbox. Defaults to false.
 pub fn read_headroom(name: &str) -> bool {
     let file = sandbox_dir(name).join("headroom");
     fs::read_to_string(&file)
-        .map(|s| s.trim() != "0")
-        .unwrap_or(true)
+        .map(|s| s.trim() == "1")
+        .unwrap_or(false)
 }
 
 /// Persist whether the headroom proxy is enabled for a sandbox.
