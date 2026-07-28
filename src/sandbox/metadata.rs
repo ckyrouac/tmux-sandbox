@@ -40,6 +40,22 @@ pub fn write_agent(name: &str, agent_type: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Read whether the headroom proxy is enabled for a sandbox. Defaults to true.
+pub fn read_headroom(name: &str) -> bool {
+    let file = sandbox_dir(name).join("headroom");
+    fs::read_to_string(&file)
+        .map(|s| s.trim() != "0")
+        .unwrap_or(true)
+}
+
+/// Persist whether the headroom proxy is enabled for a sandbox.
+pub fn write_headroom(name: &str, enabled: bool) -> anyhow::Result<()> {
+    let dir = sandbox_dir(name);
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join("headroom"), if enabled { "1" } else { "0" })?;
+    Ok(())
+}
+
 pub fn read_projects(name: &str) -> Vec<String> {
     let projects_file = sandbox_dir(name).join("projects");
     fs::read_to_string(&projects_file)

@@ -15,11 +15,16 @@ pub trait AgentProvider {
     /// `include_main_config` controls whether the top-level config file
     /// (e.g. `~/.claude.json`) is included. It is typically `true` on first
     /// create and `false` on resume (where the sandbox already has it).
+    ///
+    /// `headroom` indicates whether the headroom context-compression proxy is
+    /// enabled. When true, agent configs are rewritten to route through
+    /// localhost:8787. When false, they point directly at inference.local.
     fn upload_config(
         &self,
         sandbox: &dyn crate::sandbox::provider::SandboxProvider,
         sandbox_name: &str,
         include_main_config: bool,
+        headroom: bool,
     );
 
     /// Save agent session state from a running sandbox to the host.

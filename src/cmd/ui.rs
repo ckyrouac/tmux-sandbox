@@ -399,6 +399,7 @@ impl App {
             agent_type,
             projects: selected_projects,
             prompt: self.form_prompt.clone(),
+            headroom: true,
         };
 
         let session = tmux_session(&params.name);
@@ -1814,6 +1815,7 @@ fn handle_dashboard_key(app: &mut App, key: KeyCode, mods: KeyModifiers) -> Opti
                 let name = sb.name.clone();
                 let agent_type = metadata::read_agent(&name);
                 let projects = metadata::read_projects(&name);
+                let headroom = metadata::read_headroom(&name);
                 app.spawn_working_op(
                     format!("Recreating sandbox '{}'...", name),
                     move || {
@@ -1824,6 +1826,7 @@ fn handle_dashboard_key(app: &mut App, key: KeyCode, mods: KeyModifiers) -> Opti
                                     agent_type,
                                     projects,
                                     prompt: String::new(),
+                                    headroom,
                                 };
                                 core::create_sandbox(&params, |_| {})
                             })

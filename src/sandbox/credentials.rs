@@ -5,7 +5,12 @@ use crate::config;
 use super::provider::SandboxProvider;
 
 /// Upload API credentials and env vars into the sandbox.
-pub fn upload_credentials(provider: &dyn SandboxProvider, name: &str) {
+///
+/// When `headroom` is true, traffic is routed through the headroom
+/// context-compression proxy (localhost:8787 -> inference.local).
+/// When false, `ANTHROPIC_BASE_URL` points directly at inference.local
+/// and the headroom proxy is not started.
+pub fn upload_credentials(provider: &dyn SandboxProvider, name: &str, headroom: bool) {
     let home = config::home_dir();
 
     // Source local.rc for optional environment variables
@@ -60,14 +65,19 @@ pub fn upload_credentials(provider: &dyn SandboxProvider, name: &str) {
     let _ = writeln!(f, "export PATH=\"$HOME/.local/bin:$PATH\"");
     // No browser in the sandbox — print OAuth URLs for manual copy-paste
     let _ = writeln!(f, "export BROWSER=echo");
-    // Route opencode through the headroom context-compression proxy.
-    // Headroom listens on localhost:8787 and forwards (compressed) requests to
-    // inference.local (the OpenShell gateway).
-    // The /v1 suffix is required: the opencode Anthropic SDK resolves baseURL
-    // from ANTHROPIC_BASE_URL first (env wins over config), then appends
-    // /messages — so the env var must include /v1 or requests land on
-    // /messages instead of /v1/messages, missing headroom's route.
-    let _ = writeln!(f, "export ANTHROPIC_BASE_URL=\"http://localhost:8787/v1\"");
+    if headroom {
+        // Route opencode through the headroom context-compression proxy.
+        // Headroom listens on localhost:8787 and forwards (compressed) requests to
+        // inference.local (the OpenShell gateway).
+        // The /v1 suffix is required: the opencode Anthropic SDK resolves baseURL
+        // from ANTHROPIC_BASE_URL first (env wins over config), then appends
+        // /messages — so the env var must include /v1 or requests land on
+        // /messages instead of /v1/messages, missing headroom's route.
+        let _ = writeln!(f, "export ANTHROPIC_BASE_URL=\"http://localhost:8787/v1\"");
+    } else {
+        // No headroom — point directly at the inference gateway.
+        let _ = writeln!(f, "export ANTHROPIC_BASE_URL=\"https://inference.local/v1\"");
+    }
     let _ = writeln!(f, "export ANTHROPIC_API_KEY=unused");
     let _ = writeln!(f, "export CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1");
 
@@ -76,20 +86,25 @@ pub fn upload_credentials(provider: &dyn SandboxProvider, name: &str) {
         let _ = writeln!(f, "export {}='{}'", key, value);
     }
 
-    // Start (or restart) the headroom proxy so it always points at inference.local.
-    // This runs on every shell login via .sandbox-env, which is re-uploaded by
-    // tmux-sandbox on every create/resume — ensuring the correct --anthropic-api-url
-    // is always in effect even if the image's bash_profile started an old instance.
-    // The restart is unconditional so a stale proxy from a previous image is replaced.
-    // Use >| (clobber) instead of > because zsh sets noclobber by default.
-    let _ = writeln!(f, "pkill -f 'headroom proxy' 2>/dev/null; sleep 0.2; rm -f /tmp/headroom.log");
-    let _ = writeln!(
-        f,
-        "nohup \"$HOME/.local/bin/headroom\" proxy --port 8787 \
-         --anthropic-api-url \"https://inference.local\" \
-         --no-subscription-tracking \
-         >| /tmp/headroom.log 2>&1 &"
-    );
+    if headroom {
+        // Start (or restart) the headroom proxy so it always points at inference.local.
+        // This runs on every shell login via .sandbox-env, which is re-uploaded by
+        // tmux-sandbox on every create/resume — ensuring the correct --anthropic-api-url
+        // is always in effect even if the image's bash_profile started an old instance.
+        // The restart is unconditional so a stale proxy from a previous image is replaced.
+        // Use >| (clobber) instead of > because zsh sets noclobber by default.
+        let _ = writeln!(f, "pkill -f 'headroom proxy' 2>/dev/null; sleep 0.2; rm -f /tmp/headroom.log");
+        let _ = writeln!(
+            f,
+            "nohup \"$HOME/.local/bin/headroom\" proxy --port 8787 \
+             --anthropic-api-url \"https://inference.local\" \
+             --no-subscription-tracking \
+             >| /tmp/headroom.log 2>&1 &"
+        );
+    } else {
+        // Kill any stale headroom proxy from a previous image or session.
+        let _ = writeln!(f, "pkill -f 'headroom proxy' 2>/dev/null");
+    }
 
     drop(f);
 

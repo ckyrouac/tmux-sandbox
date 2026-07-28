@@ -25,6 +25,7 @@ Usage:
 Create options:
   --agent <agent>                    Coding agent to use (opencode, claude) [default: opencode]
   --prompt <text>                    Initial prompt to send to the agent
+  --no-headroom                      Disable the headroom context-compression proxy
   -- <project>...                    Projects to include (skips fzf)
 
 Options:

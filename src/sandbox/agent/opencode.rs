@@ -20,6 +20,7 @@ impl AgentProvider for OpenCodeAgent {
         sandbox: &dyn SandboxProvider,
         sandbox_name: &str,
         _include_main_config: bool,
+        headroom: bool,
     ) {
         let home = config::home_dir();
 
@@ -42,7 +43,7 @@ impl AgentProvider for OpenCodeAgent {
                 // ADC credentials we don't have inside the sandbox.  Switching
                 // the provider to "anthropic" with baseURL=inference.local lets
                 // the gateway handle Vertex AI auth transparently.
-                rewrite_config_for_sandbox(&tmp_opencode.join("opencode.json"));
+                rewrite_config_for_sandbox(&tmp_opencode.join("opencode.json"), headroom);
 
                 sandbox.upload_silent(
                     sandbox_name,
@@ -142,10 +143,10 @@ Use `opencode --continue` (or `-c`) to resume the last session after a sandbox r
 /// 1. Replace "vertex/..." model references with "anthropic/..." so OpenCode
 ///    uses the Anthropic provider instead of Vertex AI directly.
 /// 2. Inject an `anthropic` provider block with `baseURL` pointing to the
-///    headroom context-compression proxy (localhost:8787).  Headroom forwards
-///    requests (compressed) to the inference.local gateway, which handles
-///    Vertex AI auth transparently.  The /v1 suffix is required because the
-///    Anthropic SDK appends /messages directly to the base URL.
+///    headroom context-compression proxy (localhost:8787) when `headroom` is
+///    true, or directly at inference.local when false.  The /v1 suffix is
+///    required because the Anthropic SDK appends /messages directly to the
+///    base URL.
 /// 3. Replace the host's permission block with the permissive sandbox policy.
 /// 4. Inject the CodeGraph MCP server entry so agents can use the code graph
 ///    even when the host config does not include it.
@@ -154,7 +155,7 @@ Use `opencode --continue` (or `-c`) to resume the last session after a sandbox r
 /// model-string normalisation.  This guarantees that the JSON is structurally
 /// valid at every step, so no rewrite can be silently skipped due to a parse
 /// error introduced by an earlier string-surgery pass.
-fn rewrite_config_for_sandbox(config_path: &std::path::Path) {
+fn rewrite_config_for_sandbox(config_path: &std::path::Path, headroom: bool) {
     let Ok(content) = fs::read_to_string(config_path) else {
         return;
     };
@@ -181,12 +182,18 @@ fn rewrite_config_for_sandbox(config_path: &std::path::Path) {
     };
 
     // ── 1. Inject / overwrite the anthropic provider block ──────────────────
-    // Force traffic through the headroom proxy (localhost:8787) which forwards
-    // (compressed) requests to inference.local.  Keep any other provider
-    // entries the host may have added so the config stays valid.
+    // When headroom is enabled, route through the local compression proxy
+    // (localhost:8787) which forwards to inference.local.  Otherwise point
+    // directly at the inference gateway.  Keep any other provider entries
+    // the host may have added so the config stays valid.
+    let base_url = if headroom {
+        "http://localhost:8787/v1"
+    } else {
+        "https://inference.local/v1"
+    };
     let anthropic_provider = serde_json::json!({
         "options": {
-            "baseURL": "http://localhost:8787/v1"
+            "baseURL": base_url
         }
     });
     obj.entry("provider")

@@ -15,6 +15,9 @@ pub struct CreateParams {
     pub agent_type: String,
     pub projects: Vec<String>,
     pub prompt: String,
+    /// When true, route traffic through the headroom context-compression proxy.
+    /// Defaults to true; set to false with `--no-headroom`.
+    pub headroom: bool,
 }
 
 /// Core sandbox creation logic, decoupled from CLI I/O.
@@ -52,6 +55,7 @@ pub fn create_sandbox(params: &CreateParams, log: impl Fn(&str)) -> anyhow::Resu
     metadata::write_type(&params.name, sandbox_provider.provider_type())?;
     metadata::write_agent(&params.name, agent_provider.agent_type())?;
     metadata::write_projects(&params.name, &params.projects)?;
+    metadata::write_headroom(&params.name, params.headroom)?;
 
     let primary_project = params.projects[0].clone();
 
@@ -119,9 +123,9 @@ pub fn create_sandbox(params: &CreateParams, log: impl Fn(&str)) -> anyhow::Resu
 
     // Upload API credentials and agent config
     log("Uploading credentials...");
-    credentials::upload_credentials(&*sandbox_provider, &params.name);
+    credentials::upload_credentials(&*sandbox_provider, &params.name, params.headroom);
     log(&format!("Uploading {} config...", agent_provider.agent_type()));
-    agent_provider.upload_config(&*sandbox_provider, &params.name, true);
+    agent_provider.upload_config(&*sandbox_provider, &params.name, true, params.headroom);
 
     // Re-run `rtk init -g --opencode` after config upload: upload_config copies
     // the host's ~/.config/opencode/ into the sandbox, which may not include the
@@ -208,11 +212,13 @@ pub fn resume_sandbox(name: &str, log: impl Fn(&str)) -> anyhow::Result<String> 
     // Determine primary project
     let primary_project = metadata::primary_project(name)?;
 
+    let headroom = metadata::read_headroom(name);
+
     // Re-upload credentials and agent config (may have changed since create)
     log("Uploading credentials...");
-    credentials::upload_credentials(&*sandbox_provider, name);
+    credentials::upload_credentials(&*sandbox_provider, name, headroom);
     log(&format!("Uploading {} config...", agent_provider.agent_type()));
-    agent_provider.upload_config(&*sandbox_provider, name, false);
+    agent_provider.upload_config(&*sandbox_provider, name, false, headroom);
 
     // Refresh AGENTS.md
     let sandbox_projects = metadata::read_projects(name);

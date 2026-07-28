@@ -16,6 +16,7 @@ impl AgentProvider for ClaudeAgent {
         sandbox: &dyn SandboxProvider,
         sandbox_name: &str,
         include_main_config: bool,
+        _headroom: bool,
     ) {
         let home = config::home_dir();
 

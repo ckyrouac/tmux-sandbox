@@ -20,6 +20,7 @@ pub fn cmd_recreate(args: &[String]) -> anyhow::Result<()> {
     // Read params before deleting (metadata disappears after delete)
     let agent_type = metadata::read_agent(name);
     let projects = metadata::read_projects(name);
+    let headroom = metadata::read_headroom(name);
 
     // Delete (saves session state automatically, which writes saved-projects)
     core::delete_sandbox(name, false, |msg| println!("{}", msg))?;
@@ -30,6 +31,7 @@ pub fn cmd_recreate(args: &[String]) -> anyhow::Result<()> {
         agent_type,
         projects,
         prompt: String::new(),
+        headroom,
     };
     core::create_sandbox(&params, |msg| println!("{}", msg))?;
 
