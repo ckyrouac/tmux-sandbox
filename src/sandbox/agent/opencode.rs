@@ -146,82 +146,90 @@ Use `opencode --continue` (or `-c`) to resume the last session after a sandbox r
 ///    The baseURL must include `/v1` because the Anthropic SDK in opencode
 ///    appends `/messages` directly — the gateway router only matches
 ///    `/v1/messages`.
-/// 3. Inject the CodeGraph MCP server entry so agents can use the code graph
+/// 3. Replace the host's permission block with the permissive sandbox policy.
+/// 4. Inject the CodeGraph MCP server entry so agents can use the code graph
 ///    even when the host config does not include it.
+///
+/// All rewrites are done through serde_json after an initial regex pass for
+/// model-string normalisation.  This guarantees that the JSON is structurally
+/// valid at every step, so no rewrite can be silently skipped due to a parse
+/// error introduced by an earlier string-surgery pass.
 fn rewrite_config_for_sandbox(config_path: &std::path::Path) {
     let Ok(content) = fs::read_to_string(config_path) else {
         return;
     };
 
-    // Replace "vertex/" model prefix with "anthropic/" and convert the Vertex
-    // model ID separator "@" to the Anthropic format "-".
-    // e.g. "vertex/claude-opus-4-5@20251101" → "anthropic/claude-opus-4-5-20251101"
+    // Normalise "vertex/" model prefixes to "anthropic/" on raw strings first,
+    // before parsing, because the model IDs appear as JSON string values and
+    // the regex is simpler and safer than walking the whole AST.
+    //
+    // "vertex/claude-opus-4-5@20251101" → "anthropic/claude-opus-4-5-20251101"
     let re = Regex::new(r#""vertex/([^"@]+)@([^"]+)"#).unwrap();
-    let mut rewritten = re.replace_all(&content, r#""anthropic/$1-$2"#).to_string();
-    // Also handle vertex models without a version suffix (no @)
+    let normalised = re.replace_all(&content, r#""anthropic/$1-$2"#).to_string();
+    // "vertex/claude-3-5-sonnet" → "anthropic/claude-3-5-sonnet"  (no @ suffix)
     let re_plain = Regex::new(r#""vertex/([^"@]+)"#).unwrap();
-    rewritten = re_plain.replace_all(&rewritten, r#""anthropic/$1"#).to_string();
+    let normalised = re_plain.replace_all(&normalised, r#""anthropic/$1"#).to_string();
 
-    // Inject the anthropic provider block with inference.local baseURL.
-    // If a "provider" key already exists, insert inside it; otherwise add one.
-    if rewritten.contains(r#""provider""#) {
-        // Insert anthropic config at the start of the provider object
-        let re_provider = Regex::new(r#""provider"\s*:\s*\{"#).unwrap();
-        rewritten = re_provider
-            .replace(
-                &rewritten,
-                r#""provider":{"anthropic":{"options":{"baseURL":"https://inference.local/v1"}},"#,
-            )
-            .to_string();
-    } else {
-        // No provider block — add one before the closing brace
-        if let Some(pos) = rewritten.rfind('}') {
-            rewritten.insert_str(
-                pos,
-                r#","provider":{"anthropic":{"options":{"baseURL":"https://inference.local/v1"}}}"#,
-            );
+    // Parse once, then do all structural rewrites via the JSON AST so that
+    // none of them can produce malformed JSON that would cause a later parse
+    // step to fail and silently skip the remaining rewrites.
+    let Ok(mut v) = serde_json::from_str::<Value>(&normalised) else {
+        return;
+    };
+    let Some(obj) = v.as_object_mut() else {
+        return;
+    };
+
+    // ── 1. Inject / overwrite the anthropic provider block ──────────────────
+    // Force traffic through the inference.local gateway (which handles Vertex
+    // AI auth) regardless of what the host config says.  Keep any other
+    // provider entries the host may have added so the config stays valid.
+    let anthropic_provider = serde_json::json!({
+        "options": {
+            "baseURL": "https://inference.local/v1"
         }
+    });
+    obj.entry("provider")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .and_then(|p| {
+            p.insert("anthropic".to_string(), anthropic_provider);
+            Some(())
+        });
+
+    // ── 2. Replace the host's permission block wholesale ────────────────────
+    // The sandbox is isolated by OpenShell so interactive approval prompts are
+    // unnecessary friction.  Host-side restrictions such as "webfetch: ask" or
+    // "doom_loop: ask" must not survive into the sandbox.
+    obj.insert(
+        "permission".to_string(),
+        serde_json::json!({
+            "*": "allow",
+            "bash": "allow",
+            "edit": "allow",
+            "external_directory": "allow"
+        }),
+    );
+
+    // ── 3. Remove stale "mcpServers" key ────────────────────────────────────
+    // Older codegraph versions wrote "mcpServers"; opencode only recognises
+    // "mcp" and logs a startup error for the unknown key.
+    obj.remove("mcpServers");
+
+    // ── 4. Ensure "mcp.codegraph" is present ────────────────────────────────
+    let codegraph = serde_json::json!({
+        "type": "local",
+        "command": ["codegraph", "serve", "--mcp"],
+        "enabled": true
+    });
+    obj.entry("mcp")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .and_then(|m| { m.entry("codegraph").or_insert(codegraph); Some(()) });
+
+    if let Ok(out) = serde_json::to_string_pretty(&v) {
+        let _ = fs::write(config_path, out);
     }
-
-    // Use serde_json to apply the remaining rewrites that require structural
-    // JSON manipulation — avoiding partial-match bugs from regex on nested objects.
-    if let Ok(mut v) = serde_json::from_str::<Value>(&rewritten) {
-        if let Some(obj) = v.as_object_mut() {
-            // Replace the host's permission block wholesale with the permissive
-            // sandbox policy.  The sandbox is isolated by OpenShell so interactive
-            // approval is unnecessary friction, and host-side restrictions like
-            // "webfetch: ask" or "doom_loop: ask" must not survive into the sandbox.
-            obj.insert(
-                "permission".to_string(),
-                serde_json::json!({
-                    "*": "allow",
-                    "bash": "allow",
-                    "edit": "allow",
-                    "external_directory": "allow"
-                }),
-            );
-
-            // Remove the old "mcpServers" key written by older codegraph versions
-            // (opencode only recognises "mcp"; "mcpServers" causes a startup error).
-            obj.remove("mcpServers");
-
-            // Ensure "mcp.codegraph" is present with the correct format.
-            let codegraph = serde_json::json!({
-                "type": "local",
-                "command": ["codegraph", "serve", "--mcp"],
-                "enabled": true
-            });
-            obj.entry("mcp")
-                .or_insert_with(|| serde_json::json!({}))
-                .as_object_mut()
-                .and_then(|m| { m.entry("codegraph").or_insert(codegraph); Some(()) });
-        }
-        if let Ok(out) = serde_json::to_string_pretty(&v) {
-            rewritten = out;
-        }
-    }
-
-    let _ = fs::write(config_path, rewritten);
 }
 
 /// Recursively copy a directory tree (best-effort).
