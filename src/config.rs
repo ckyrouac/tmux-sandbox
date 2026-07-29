@@ -34,3 +34,9 @@ pub fn sandbox_policy() -> PathBuf {
 pub fn ui_cache_path() -> PathBuf {
     home_dir().join(".local/share/tmux-sandbox/ui-cache.json")
 }
+
+/// Directory for per-project flock lockfiles, used to serialize concurrent
+/// git branch operations across multiple sandbox create/pull/add invocations.
+pub fn locks_dir() -> PathBuf {
+    sandboxes_dir().join(".locks")
+}

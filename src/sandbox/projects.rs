@@ -2,6 +2,7 @@ use std::process::{Command, Stdio};
 use std::io::Write;
 
 use crate::config;
+use super::lock::ProjectLock;
 use super::provider::SandboxProvider;
 
 /// Discover git projects in ~/projects.
@@ -96,6 +97,20 @@ pub fn upload_project(provider: &dyn SandboxProvider, name: &str, project: &str)
     let sandbox_dest = config::SANDBOX_MOUNT;
     let project_dest = format!("{}/{}", config::SANDBOX_MOUNT, project);
 
+    // Acquire the per-project lock before touching the host repo or uploading.
+    // This serializes concurrent create/add operations targeting the same project.
+    let _lock = match ProjectLock::acquire(project) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("Warning: could not lock {}: {}", project, e);
+            return false;
+        }
+    };
+
+    // Ensure the host project is on a branch named after the sandbox, creating
+    // it from the current HEAD if it doesn't already exist.
+    ensure_sandbox_branch(&project_root_str, name);
+
     println!("Uploading {}...", project);
     if !provider.upload(name, &project_root_str, sandbox_dest) {
         eprintln!("Warning: failed to upload {}, skipping", project);
@@ -123,5 +138,50 @@ pub fn upload_project(provider: &dyn SandboxProvider, name: &str, project: &str)
         println!("Uploaded .claude directory to {}", project);
     }
 
+    // Switch the sandbox-side repo to the sandbox-named branch (creating it if
+    // absent). This mirrors the host branch so the agent's commits land there.
+    provider.run_cmd_silent(
+        name,
+        &format!(
+            "git -C {path} checkout {branch} 2>/dev/null || git -C {path} checkout -b {branch}",
+            path = project_dest,
+            branch = name,
+        ),
+    );
+
     true
+}
+
+// ── Internal helpers ──────────────────────────────────────────────────────────
+
+/// Ensure the host project repo is on a branch named `branch`.
+/// Checks out the branch if it already exists; otherwise creates it from HEAD.
+/// Errors are non-fatal and only printed as warnings.
+fn ensure_sandbox_branch(repo: &str, branch: &str) {
+    // Try switching to an existing branch first.
+    let switched = Command::new("git")
+        .args(["-C", repo, "checkout", branch])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+
+    if !switched {
+        // Branch doesn't exist yet — create it from HEAD.
+        let created = Command::new("git")
+            .args(["-C", repo, "checkout", "-b", branch])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+
+        if !created {
+            eprintln!(
+                "Warning: could not create branch '{}' in {}",
+                branch, repo
+            );
+        }
+    }
 }

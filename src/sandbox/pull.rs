@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::config;
+use crate::sandbox::lock::ProjectLock;
 use crate::sandbox::provider::SandboxProvider;
 
 // ── Public types ──────────────────────────────────────────────────────────────
@@ -22,6 +23,9 @@ pub struct ProjectPullInfo {
     pub host_path: PathBuf,
     /// Absolute path to the downloaded (temporary) sandbox copy.
     pub dl_path: PathBuf,
+    /// Held for the lifetime of this struct to prevent concurrent git branch
+    /// operations on the same host project repo from other sandbox processes.
+    pub _lock: ProjectLock,
 }
 
 /// The operation the caller wants to perform on a prepared project.
@@ -125,6 +129,15 @@ pub fn prepare_project(
         .stderr(Stdio::null())
         .output();
 
+    // Acquire the per-project lock before mutating the host branch.
+    // Held through apply_action (via ProjectPullInfo._lock) so no concurrent
+    // sandbox create/add/pull can switch branches on this repo underneath us.
+    let lock = ProjectLock::acquire(project)?;
+
+    // Ensure the host is on the sandbox-named branch before resolving HEADs
+    // and applying changes. Creates the branch from HEAD if it doesn't exist.
+    ensure_sandbox_branch_host(&host_str, sandbox_name);
+
     // Resolve HEADs from the downloaded copy
     let sandbox_head = match git_rev_parse(&dl_str, "HEAD") {
         Some(h) => h,
@@ -174,6 +187,7 @@ pub fn prepare_project(
         remote_name,
         host_path,
         dl_path,
+        _lock: lock,
     }))
 }
 
@@ -399,4 +413,36 @@ fn cleanup_remote(repo: &str, remote_name: &str) {
         .args(["-C", repo, "remote", "remove", remote_name])
         .stderr(Stdio::null())
         .output();
+}
+
+/// Ensure the host project repo is on a branch named `branch`.
+/// Checks out the branch if it already exists; otherwise creates it from HEAD.
+/// Errors are non-fatal and only printed as warnings.
+fn ensure_sandbox_branch_host(repo: &str, branch: &str) {
+    // Try switching to an existing branch first.
+    let switched = Command::new("git")
+        .args(["-C", repo, "checkout", branch])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+
+    if !switched {
+        // Branch doesn't exist yet — create it from HEAD.
+        let created = Command::new("git")
+            .args(["-C", repo, "checkout", "-b", branch])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+
+        if !created {
+            eprintln!(
+                "Warning: could not create branch '{}' in {}",
+                branch, repo
+            );
+        }
+    }
 }

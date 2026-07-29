@@ -2,6 +2,7 @@ pub mod provider;
 pub mod openshell;
 pub mod tmux;
 pub mod credentials;
+pub mod lock;
 pub mod session_state;
 pub mod projects;
 pub mod metadata;
