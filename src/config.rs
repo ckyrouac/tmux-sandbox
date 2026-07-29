@@ -35,6 +35,11 @@ pub fn ui_cache_path() -> PathBuf {
     home_dir().join(".local/share/tmux-sandbox/ui-cache.json")
 }
 
+/// Path to the UI persistent state file (MRU sandbox list, etc.).
+pub fn ui_state_path() -> PathBuf {
+    home_dir().join(".local/share/tmux-sandbox/ui-state.json")
+}
+
 /// Directory for per-project flock lockfiles, used to serialize concurrent
 /// git branch operations across multiple sandbox create/pull/add invocations.
 pub fn locks_dir() -> PathBuf {

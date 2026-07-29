@@ -79,6 +79,74 @@ fn save_sandbox_cache(sandboxes: &[SandboxInfo]) {
     }
 }
 
+// ── MRU / UI state persistence ────────────────────────────────────────────────
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct UiState {
+    /// Sandbox names ordered most-recently-used first.
+    recent: Vec<String>,
+}
+
+fn load_ui_state() -> UiState {
+    let path = config::ui_state_path();
+    std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_ui_state(state: &UiState) {
+    let path = config::ui_state_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(data) = serde_json::to_string(state) {
+        let _ = std::fs::write(&path, data);
+    }
+}
+
+// ── Fuzzy matching ────────────────────────────────────────────────────────────
+
+/// Case-insensitive subsequence match: returns true if every character of
+/// `query` appears in `text` in order (with arbitrary characters in between).
+fn fuzzy_match(query: &str, text: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let mut text_chars = text.chars().flat_map(|c| c.to_lowercase());
+    'outer: for qc in query.chars().flat_map(|c| c.to_lowercase()) {
+        loop {
+            match text_chars.next() {
+                Some(tc) if tc == qc => continue 'outer,
+                Some(_) => {}
+                None => return false,
+            }
+        }
+    }
+    true
+}
+
+// ── MRU-first sort ────────────────────────────────────────────────────────────
+
+/// Return `sandboxes` re-ordered so that entries in `recent` come first
+/// (in MRU order), followed by all remaining entries in alphabetical order.
+fn sort_by_mru(sandboxes: &[SandboxInfo], recent: &[String]) -> Vec<SandboxInfo> {
+    let mut result: Vec<SandboxInfo> = Vec::new();
+    for name in recent {
+        if let Some(s) = sandboxes.iter().find(|s| &s.name == name) {
+            result.push(s.clone());
+        }
+    }
+    let mut rest: Vec<SandboxInfo> = sandboxes
+        .iter()
+        .filter(|s| !recent.contains(&s.name))
+        .cloned()
+        .collect();
+    rest.sort_by(|a, b| a.name.cmp(&b.name));
+    result.extend(rest);
+    result
+}
+
 // ── Screens ───────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq)]
@@ -162,6 +230,15 @@ struct App {
     /// Receives a refreshed sandbox list from a background refresh thread.
     refresh_rx: Option<mpsc::Receiver<Vec<SandboxInfo>>>,
 
+    // Dashboard search / command mode
+    /// Current fuzzy-filter query (search mode).
+    dash_query: String,
+    /// When Some, the user has pressed `:` and is typing a command.
+    /// The string accumulates the command characters typed so far.
+    dash_cmd_buf: Option<String>,
+    /// MRU sandbox list (most-recently-used first), persisted to ui-state.json.
+    sandbox_mru: Vec<String>,
+
     // Create form
     form_name: String,
     form_agent: usize,          // 0 = opencode, 1 = claude
@@ -223,8 +300,14 @@ struct App {
 
 impl App {
     fn new() -> Self {
-        // Seed with the on-disk cache so the list is visible immediately.
-        let cached = load_cached_sandboxes().unwrap_or_default();
+        // Load MRU state first so we can sort the cached list correctly.
+        let ui_state = load_ui_state();
+        let sandbox_mru = ui_state.recent;
+
+        // Seed with the on-disk cache so the list is visible immediately,
+        // sorted in MRU order.
+        let cached_raw = load_cached_sandboxes().unwrap_or_default();
+        let cached = sort_by_mru(&cached_raw, &sandbox_mru);
         let mut dashboard_state = ListState::default();
         if !cached.is_empty() {
             dashboard_state.select(Some(0));
@@ -256,6 +339,9 @@ impl App {
             confirm_delete: None,
             loading_rx: Some(load_rx),
             refresh_rx: None,
+            dash_query: String::new(),
+            dash_cmd_buf: None,
+            sandbox_mru,
             form_name,
             form_agent: 0,
             form_projects: Vec::new(),
@@ -296,9 +382,35 @@ impl App {
     }
 
     fn selected_sandbox(&self) -> Option<&SandboxInfo> {
+        let indices = self.filtered_indices();
         self.dashboard_state
             .selected()
-            .and_then(|i| self.sandboxes.get(i))
+            .and_then(|i| indices.get(i))
+            .and_then(|&si| self.sandboxes.get(si))
+    }
+
+    /// Return the indices into `self.sandboxes` that match the current query,
+    /// in display order (which is already MRU-sorted via `apply_sandboxes`).
+    fn filtered_indices(&self) -> Vec<usize> {
+        self.sandboxes
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| fuzzy_match(&self.dash_query, &s.name))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Reset the list selection to the first visible entry after a query change.
+    fn reset_selection(&mut self) {
+        let has_results = self.sandboxes.iter().any(|s| fuzzy_match(&self.dash_query, &s.name));
+        self.dashboard_state.select(if has_results { Some(0) } else { None });
+    }
+
+    /// Move the selected sandbox to the front of the MRU list and persist it.
+    fn update_mru(&mut self, name: &str) {
+        self.sandbox_mru.retain(|n| n != name);
+        self.sandbox_mru.insert(0, name.to_string());
+        save_ui_state(&UiState { recent: self.sandbox_mru.clone() });
     }
 
     /// Start an async refresh of the sandbox list in the background.
@@ -311,17 +423,24 @@ impl App {
         self.refresh_rx = Some(rx);
     }
 
-    /// Apply a newly loaded sandbox list, preserving the current selection by name.
+    /// Apply a newly loaded sandbox list, preserving the current selection by name,
+    /// and re-sorting in MRU order.
     fn apply_sandboxes(&mut self, new_sandboxes: Vec<SandboxInfo>) {
         let sel_name = self.selected_sandbox().map(|s| s.name.clone());
-        self.sandboxes = new_sandboxes;
+        self.sandboxes = sort_by_mru(&new_sandboxes, &self.sandbox_mru);
+        // Re-apply the current filter to find where the previously-selected
+        // sandbox ended up, and restore selection to it.
         if let Some(name) = sel_name {
-            let idx = self.sandboxes.iter().position(|s| s.name == name);
-            self.dashboard_state.select(idx.or(if self.sandboxes.is_empty() { None } else { Some(0) }));
-        } else if !self.sandboxes.is_empty() {
-            self.dashboard_state.select(Some(0));
+            let indices = self.filtered_indices();
+            let pos = indices.iter().position(|&i| {
+                self.sandboxes.get(i).map_or(false, |s| s.name == name)
+            });
+            self.dashboard_state.select(
+                pos.or_else(|| if indices.is_empty() { None } else { Some(0) }),
+            );
         } else {
-            self.dashboard_state.select(None);
+            let has = self.sandboxes.iter().any(|s| fuzzy_match(&self.dash_query, &s.name));
+            self.dashboard_state.select(if has { Some(0) } else { None });
         }
     }
 
@@ -869,7 +988,7 @@ fn render_dashboard(f: &mut Frame, app: &mut App) {
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(1), // title bar
-            Constraint::Min(0),    // list
+            Constraint::Min(0),    // list + filter
             Constraint::Length(1), // help bar
         ])
         .split(area);
@@ -886,30 +1005,99 @@ fn render_dashboard(f: &mut Frame, app: &mut App) {
     .style(Style::default().bg(Color::DarkGray).fg(Color::White));
     f.render_widget(title, chunks[0]);
 
-    // Sandbox list
-    if app.sandboxes.is_empty() {
-        let empty = Paragraph::new("\n  No sandboxes found.\n\n  Press n to create one.")
-            .block(Block::default().borders(Borders::ALL));
-        f.render_widget(empty, chunks[1]);
+    // Split the middle area into: header row, filter bar, list
+    let inner_chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1), // column header
+            Constraint::Length(1), // filter / command bar
+            Constraint::Min(0),    // sandbox list
+        ])
+        .split(chunks[1]);
+
+    let header_area  = inner_chunks[0];
+    let filter_area  = inner_chunks[1];
+    let list_area    = inner_chunks[2];
+
+    // Column header
+    let header = Paragraph::new(Line::from(vec![
+        Span::styled(
+            format!(" {:<32}", "NAME"),
+            Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("{:<12}", "PROVIDER"),
+            Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("{:<12}", "AGENT"),
+            Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("{:<8}", "TMUX"),
+            Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            " PROJECTS",
+            Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
+        ),
+    ]))
+    .style(Style::default().bg(Color::Black));
+    f.render_widget(header, header_area);
+
+    // Filter / command bar
+    let filter_widget = if let Some(ref cmd) = app.dash_cmd_buf {
+        // Command mode: show ": <cmd>_"
+        Paragraph::new(Line::from(vec![
+            Span::styled(" : ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("{}_", cmd), Style::default().fg(Color::White)),
+        ]))
     } else {
-        let items: Vec<ListItem> = app
-            .sandboxes
+        // Search mode: show "> <query>_" or placeholder
+        let (prefix, text) = if app.dash_query.is_empty() {
+            (
+                Span::styled(" > ", Style::default().fg(Color::DarkGray)),
+                Span::styled("type to filter...", Style::default().fg(Color::DarkGray)),
+            )
+        } else {
+            (
+                Span::styled(" > ", Style::default().fg(Color::Green)),
+                Span::styled(format!("{}_", app.dash_query), Style::default().fg(Color::White)),
+            )
+        };
+        Paragraph::new(Line::from(vec![prefix, text]))
+    };
+    f.render_widget(filter_widget, filter_area);
+
+    // Build the filtered sandbox list
+    let indices = app.filtered_indices();
+
+    if app.sandboxes.is_empty() {
+        let empty = Paragraph::new("\n  No sandboxes found.\n\n  Press :n to create one.")
+            .block(Block::default().borders(Borders::ALL));
+        f.render_widget(empty, list_area);
+    } else if indices.is_empty() {
+        let no_match = Paragraph::new(format!("\n  No results for '{}'.", app.dash_query))
+            .block(Block::default().borders(Borders::ALL))
+            .style(Style::default().fg(Color::DarkGray));
+        f.render_widget(no_match, list_area);
+    } else {
+        let items: Vec<ListItem> = indices
             .iter()
-            .map(|s| {
+            .map(|&i| {
+                let s = &app.sandboxes[i];
                 let prov_style = match s.provider_status.as_str() {
                     "running" => Style::default().fg(Color::Green),
-                    "exists" => Style::default().fg(Color::Yellow),
-                    _ => Style::default().fg(Color::DarkGray),
+                    "exists"  => Style::default().fg(Color::Yellow),
+                    _         => Style::default().fg(Color::DarkGray),
                 };
                 let tmux_style = if s.tmux_active {
                     Style::default().fg(Color::Green)
                 } else {
                     Style::default().fg(Color::DarkGray)
                 };
-
                 let projects_str = s.projects.join(" ");
-
-                let line = Line::from(vec![
+                Line::from(vec![
                     Span::styled(
                         format!(" {:<32}", truncate(&s.name, 31)),
                         Style::default().add_modifier(Modifier::BOLD),
@@ -924,81 +1112,40 @@ fn render_dashboard(f: &mut Frame, app: &mut App) {
                         format!(" {}", projects_str),
                         Style::default().fg(Color::DarkGray),
                     ),
-                ]);
-                ListItem::new(line)
+                ])
             })
+            .map(ListItem::new)
             .collect();
 
-        // Header line above the list
-        let header_area = Rect {
-            y: chunks[1].y,
-            height: 1,
-            ..chunks[1]
-        };
-        let list_area = Rect {
-            y: chunks[1].y + 1,
-            height: chunks[1].height.saturating_sub(1),
-            ..chunks[1]
-        };
-
-        let header = Paragraph::new(Line::from(vec![
-            Span::styled(
-                format!(" {:<32}", "NAME"),
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!("{:<12}", "PROVIDER"),
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!("{:<12}", "AGENT"),
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!("{:<8}", "TMUX"),
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                " PROJECTS",
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ]))
-        .style(Style::default().bg(Color::Black));
-        f.render_widget(header, header_area);
-
         let list = List::new(items)
-            .highlight_style(
-                Style::default()
-                    .bg(Color::Blue)
-                    .add_modifier(Modifier::BOLD),
-            )
+            .highlight_style(Style::default().bg(Color::Blue).add_modifier(Modifier::BOLD))
             .highlight_symbol("▶");
         f.render_stateful_widget(list, list_area, &mut app.dashboard_state);
     }
 
-    // Help bar
-    let help = Paragraph::new(Line::from(vec![
-        Span::styled(" ↑↓/jk navigate", Style::default().fg(Color::DarkGray)),
-        Span::styled("  enter switch", Style::default().fg(Color::DarkGray)),
-        Span::styled("  n new", Style::default().fg(Color::Green)),
-        Span::styled("  p pull", Style::default().fg(Color::Cyan)),
-        Span::styled("  P push", Style::default().fg(Color::Green)),
-        Span::styled("  d delete", Style::default().fg(Color::Red)),
-        Span::styled("  r recreate", Style::default().fg(Color::Yellow)),
-        Span::styled("  s save", Style::default().fg(Color::DarkGray)),
-        Span::styled("  R refresh", Style::default().fg(Color::DarkGray)),
-        Span::styled("  q quit", Style::default().fg(Color::DarkGray)),
-    ]))
+    // Help bar — changes based on whether we're in search or command mode
+    let help = if app.dash_cmd_buf.is_some() {
+        Paragraph::new(Line::from(vec![
+            Span::styled(" : ", Style::default().fg(Color::Cyan)),
+            Span::styled("n=new", Style::default().fg(Color::Green)),
+            Span::styled("  d=delete", Style::default().fg(Color::Red)),
+            Span::styled("  s=save", Style::default().fg(Color::DarkGray)),
+            Span::styled("  r=recreate", Style::default().fg(Color::Yellow)),
+            Span::styled("  p=pull", Style::default().fg(Color::Cyan)),
+            Span::styled("  P=push", Style::default().fg(Color::Green)),
+            Span::styled("  R=refresh", Style::default().fg(Color::DarkGray)),
+            Span::styled("  q=quit", Style::default().fg(Color::DarkGray)),
+            Span::styled("  esc=cancel", Style::default().fg(Color::DarkGray)),
+        ]))
+    } else {
+        Paragraph::new(Line::from(vec![
+            Span::styled(" ↑↓/ctrl+n/p navigate", Style::default().fg(Color::DarkGray)),
+            Span::styled("  enter switch", Style::default().fg(Color::DarkGray)),
+            Span::styled("  : command", Style::default().fg(Color::Cyan)),
+            Span::styled("  esc clear/quit", Style::default().fg(Color::DarkGray)),
+            Span::styled("  ctrl+c quit", Style::default().fg(Color::DarkGray)),
+        ]))
+    }
     .style(Style::default().bg(Color::DarkGray));
     f.render_widget(help, chunks[2]);
 
@@ -1728,9 +1875,7 @@ fn handle_push_key(app: &mut App, key: KeyCode) {
 }
 
 fn handle_dashboard_key(app: &mut App, key: KeyCode, mods: KeyModifiers) -> Option<String> {
-    let _ = mods;
-
-    // Delete confirmation active
+    // ── Delete confirmation overlay ──────────────────────────────────────────
     if let Some(name) = app.confirm_delete.clone() {
         match key {
             KeyCode::Char('y') | KeyCode::Char('Y') => {
@@ -1753,31 +1898,90 @@ fn handle_dashboard_key(app: &mut App, key: KeyCode, mods: KeyModifiers) -> Opti
         return None;
     }
 
-    match key {
-        KeyCode::Char('q') | KeyCode::Esc => return Some(String::new()), // empty = just quit
-        KeyCode::Up | KeyCode::Char('k') => {
-            let n = app.sandboxes.len();
-            if n > 0 {
-                let i = app.dashboard_state.selected().unwrap_or(0);
-                app.dashboard_state.select(Some(if i == 0 { n - 1 } else { i - 1 }));
-            }
+    // ── Navigation helpers (shared by both modes) ─────────────────────────────
+    let nav_up = key == KeyCode::Up
+        || (key == KeyCode::Char('p') && mods.contains(KeyModifiers::CONTROL));
+    let nav_down = key == KeyCode::Down
+        || (key == KeyCode::Char('n') && mods.contains(KeyModifiers::CONTROL));
+
+    if nav_up {
+        let indices = app.filtered_indices();
+        let n = indices.len();
+        if n > 0 {
+            let i = app.dashboard_state.selected().unwrap_or(0);
+            app.dashboard_state.select(Some(if i == 0 { n - 1 } else { i - 1 }));
         }
-        KeyCode::Down | KeyCode::Char('j') => {
-            let n = app.sandboxes.len();
-            if n > 0 {
-                let i = app.dashboard_state.selected().unwrap_or(0);
-                app.dashboard_state.select(Some((i + 1) % n));
+        return None;
+    }
+    if nav_down {
+        let indices = app.filtered_indices();
+        let n = indices.len();
+        if n > 0 {
+            let i = app.dashboard_state.selected().unwrap_or(0);
+            app.dashboard_state.select(Some((i + 1) % n));
+        }
+        return None;
+    }
+
+    // ── Command mode ──────────────────────────────────────────────────────────
+    if let Some(ref mut buf) = app.dash_cmd_buf.clone() {
+        match key {
+            KeyCode::Esc => {
+                app.dash_cmd_buf = None;
+            }
+            KeyCode::Backspace => {
+                if buf.is_empty() {
+                    app.dash_cmd_buf = None;
+                } else {
+                    buf.pop();
+                    app.dash_cmd_buf = Some(buf.clone());
+                }
+            }
+            KeyCode::Char(c) => {
+                buf.push(c);
+                app.dash_cmd_buf = Some(buf.clone());
+            }
+            KeyCode::Enter => {
+                let cmd = buf.trim().to_string();
+                app.dash_cmd_buf = None;
+                return dispatch_command(app, &cmd);
+            }
+            _ => {}
+        }
+        return None;
+    }
+
+    // ── Search mode ───────────────────────────────────────────────────────────
+    match key {
+        KeyCode::Char(':') => {
+            app.dash_cmd_buf = Some(String::new());
+        }
+        KeyCode::Char(c) => {
+            app.dash_query.push(c);
+            app.reset_selection();
+        }
+        KeyCode::Backspace => {
+            app.dash_query.pop();
+            app.reset_selection();
+        }
+        KeyCode::Esc => {
+            if !app.dash_query.is_empty() {
+                app.dash_query.clear();
+                app.reset_selection();
+            } else {
+                return Some(String::new()); // empty = quit
             }
         }
         KeyCode::Enter => {
             if let Some(sb) = app.selected_sandbox() {
                 let name = sb.name.clone();
                 let session = tmux_session(&name);
-                if sb.tmux_active {
+                let tmux_active = sb.tmux_active;
+                // `sb` borrow ends here; `update_mru` takes &mut app.
+                app.update_mru(&name);
+                if tmux_active {
                     return Some(session);
                 } else {
-                    // Resume the sandbox in a background thread — avoid blocking
-                    // the TUI and avoid println! from ensure_running etc.
                     app.spawn_working_op(
                         format!("Resuming sandbox '{}'...", name),
                         move || {
@@ -1789,15 +1993,24 @@ fn handle_dashboard_key(app: &mut App, key: KeyCode, mods: KeyModifiers) -> Opti
                 }
             }
         }
-        KeyCode::Char('n') => {
+        _ => {}
+    }
+    None
+}
+
+/// Dispatch a command entered via `:` command mode. Returns Some(session) to
+/// switch to a tmux session, Some("") to quit, or None to stay on dashboard.
+fn dispatch_command(app: &mut App, cmd: &str) -> Option<String> {
+    match cmd {
+        "n" => {
             app.open_create_screen();
         }
-        KeyCode::Char('d') => {
+        "d" => {
             if let Some(sb) = app.selected_sandbox() {
                 app.confirm_delete = Some(sb.name.clone());
             }
         }
-        KeyCode::Char('s') => {
+        "s" => {
             if let Some(sb) = app.selected_sandbox() {
                 let name = sb.name.clone();
                 app.spawn_working_op(
@@ -1810,7 +2023,7 @@ fn handle_dashboard_key(app: &mut App, key: KeyCode, mods: KeyModifiers) -> Opti
                 );
             }
         }
-        KeyCode::Char('r') => {
+        "r" => {
             if let Some(sb) = app.selected_sandbox() {
                 let name = sb.name.clone();
                 let agent_type = metadata::read_agent(&name);
@@ -1836,22 +2049,25 @@ fn handle_dashboard_key(app: &mut App, key: KeyCode, mods: KeyModifiers) -> Opti
                 );
             }
         }
-        KeyCode::Char('R') => {
-            app.refresh_sandboxes();
-        }
-        KeyCode::Char('p') => {
+        "p" => {
             if let Some(sb) = app.selected_sandbox() {
                 let name = sb.name.clone();
                 app.open_pull_screen(&name);
             }
         }
-        KeyCode::Char('P') => {
+        "P" => {
             if let Some(sb) = app.selected_sandbox() {
                 let name = sb.name.clone();
                 app.open_push_screen(&name);
             }
         }
-        _ => {}
+        "R" => {
+            app.refresh_sandboxes();
+        }
+        "q" => {
+            return Some(String::new()); // empty = quit
+        }
+        _ => {} // unknown command — ignore
     }
     None
 }
