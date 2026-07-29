@@ -60,17 +60,8 @@ fn install() -> Result<(), DynError> {
 
     let binary_dst = install_dir.join("tmux-sandbox");
 
-    // --- copy binary ---
-    fs::copy(&binary_src, &binary_dst)?;
-
-    // Make sure the file is executable (unix only; no-op on Windows builds).
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = fs::metadata(&binary_dst)?.permissions();
-        perms.set_mode(perms.mode() | 0o111);
-        fs::set_permissions(&binary_dst, perms)?;
-    }
+    // --- copy binary (atomically, to avoid ETXTBSY) ---
+    install_binary(&binary_src, &binary_dst)?;
 
     println!("Installed: {}", binary_dst.display());
 
@@ -92,6 +83,52 @@ fn install() -> Result<(), DynError> {
     install_completions(&binary_dst)?;
 
     Ok(())
+}
+
+/// Install `src` at `dst`, replacing any existing file there, without ever
+/// truncating/overwriting `dst` in place.
+///
+/// A naive `fs::copy(src, dst)` opens the destination for writing and
+/// truncates it. If the file already installed at `dst` happens to be
+/// executing at that moment (e.g. a lingering `tmux-sandbox` process, or a
+/// helper subprocess spawned while generating completions), the kernel
+/// rejects the write with `ETXTBSY` ("Text file is busy").
+///
+/// Instead, we copy to a temporary file in the same directory as `dst` and
+/// `rename` it into place. `rename(2)` atomically swaps the directory entry
+/// without touching the inode a running process may still have
+/// mapped/executing, so it can never fail with `ETXTBSY`.
+fn install_binary(src: &Path, dst: &Path) -> Result<(), DynError> {
+    let dir = dst
+        .parent()
+        .ok_or("install destination has no parent directory")?;
+    let file_name = dst
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("tmux-sandbox");
+    let tmp_dst = dir.join(format!(".{file_name}.tmp.{}", std::process::id()));
+
+    let result = (|| -> Result<(), DynError> {
+        fs::copy(src, &tmp_dst)?;
+
+        // Make sure the file is executable (unix only; no-op on Windows builds).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&tmp_dst)?.permissions();
+            perms.set_mode(perms.mode() | 0o111);
+            fs::set_permissions(&tmp_dst, perms)?;
+        }
+
+        fs::rename(&tmp_dst, dst)?;
+        Ok(())
+    })();
+
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp_dst);
+    }
+
+    result
 }
 
 /// Copy `sandbox-policy.yaml` from the workspace root into
