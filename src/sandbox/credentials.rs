@@ -18,14 +18,15 @@ pub fn upload_credentials(provider: &dyn SandboxProvider, name: &str, headroom: 
     let localrc = home.join(".local.rc");
     let mut env_vars: Vec<(String, String)> = Vec::new();
 
+    // Priority 1: source ~/.local.rc and extract vars from it.
     if localrc.is_file() {
         let output = std::process::Command::new("bash")
             .args([
                 "-c",
-                &format!(
-                    "source {:?} 2>/dev/null; for var in ANTHROPIC_MODEL; do echo \"$var=${{!var}}\"; done",
-                    localrc.to_string_lossy()
-                ),
+                    &format!(
+                        "source {:?} 2>/dev/null; for var in ANTHROPIC_MODEL GITHUB_TOKEN GH_TOKEN; do echo \"$var=${{!var}}\"; done",
+                        localrc.to_string_lossy()
+                    ),
             ])
             .output();
 
@@ -39,14 +40,39 @@ pub fn upload_credentials(provider: &dyn SandboxProvider, name: &str, headroom: 
                 }
             }
         }
-    } else {
-        // Check env vars directly (may already be set)
-        for var in &["ANTHROPIC_MODEL"] {
+    }
+
+    // Priority 2: fall back to the current environment for any vars not yet found.
+    {
+        let already_set: std::collections::HashSet<String> =
+            env_vars.iter().map(|(k, _)| k.clone()).collect();
+        for var in &["ANTHROPIC_MODEL", "GITHUB_TOKEN", "GH_TOKEN"] {
+            if already_set.contains(*var) {
+                continue;
+            }
             if let Ok(val) = std::env::var(var) {
                 if !val.is_empty() {
                     env_vars.push((var.to_string(), val));
                 }
             }
+        }
+    }
+
+    // Priority 3: for GitHub token, fall back to `gh auth token` if still not set.
+    // This reuses credentials from `gh auth login` on the host without requiring
+    // the user to manually export GITHUB_TOKEN.
+    let has_github_token = env_vars.iter().any(|(k, _)| k == "GITHUB_TOKEN" || k == "GH_TOKEN");
+    if !has_github_token {
+        let gh_token = std::process::Command::new("gh")
+            .args(["auth", "token"])
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|t| !t.is_empty());
+        if let Some(token) = gh_token {
+            env_vars.push(("GITHUB_TOKEN".to_string(), token));
         }
     }
 
