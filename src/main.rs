@@ -12,6 +12,7 @@ Usage:
   tmux-sandbox add <name>            Add project(s) to an existing sandbox
   tmux-sandbox pull <name>           Download, review + pull changes
   tmux-sandbox push <name>           Push host commits into sandbox via rebase
+  tmux-sandbox push <name> --force   Replace sandbox project with host's version (no rebase)
   tmux-sandbox delete <name>         Tear down sandbox and tmux session
   tmux-sandbox delete <name> --purge Delete sandbox and purge saved session state
   tmux-sandbox purge <name>          Purge saved session state for a deleted sandbox

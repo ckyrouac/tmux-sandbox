@@ -282,6 +282,9 @@ struct App {
     push_project_idx: usize,
     push_phase: PushPhase,
     push_log: Vec<String>,
+    /// When true, this push session force-replaces the sandbox's project
+    /// copy with the host's version instead of rebasing.
+    push_force: bool,
     /// Receives log lines from background prepare/apply threads.
     push_log_rx: Option<mpsc::Receiver<String>>,
     /// Receives the prepared ProjectPushInfo (or None = skip) from the prepare thread.
@@ -372,6 +375,7 @@ impl App {
             push_project_idx: 0,
             push_phase: PushPhase::Done,
             push_log: Vec::new(),
+            push_force: false,
             push_log_rx: None,
             push_info_rx: None,
             push_apply_rx: None,
@@ -803,7 +807,7 @@ impl App {
 
     // ── Push screen methods ───────────────────────────────────────────────────
 
-    fn open_push_screen(&mut self, sandbox_name: &str) {
+    fn open_push_screen(&mut self, sandbox_name: &str, force: bool) {
         let projects = metadata::read_projects(sandbox_name);
         if projects.is_empty() {
             return;
@@ -812,6 +816,7 @@ impl App {
         self.push_projects = projects;
         self.push_project_idx = 0;
         self.push_log = Vec::new();
+        self.push_force = force;
         self.push_log_rx = None;
         self.push_info_rx = None;
         self.push_apply_rx = None;
@@ -825,6 +830,7 @@ impl App {
         self.push_log.clear();
 
         let sandbox_name = self.push_sandbox.clone();
+        let force = self.push_force;
         let project = match self.push_projects.get(self.push_project_idx) {
             Some(p) => p.clone(),
             None => {
@@ -844,6 +850,7 @@ impl App {
                     &*prov,
                     &sandbox_name,
                     &project,
+                    force,
                     |msg| { let _ = log_tx.send(msg.to_string()); },
                 )
             });
@@ -867,6 +874,7 @@ impl App {
             }
         };
         let sandbox_name = self.push_sandbox.clone();
+        let force = self.push_force;
 
         let (log_tx, log_rx) = mpsc::channel::<String>();
         let (apply_tx, apply_rx) = mpsc::channel::<push::PushActionResult>();
@@ -874,6 +882,12 @@ impl App {
         thread::spawn(move || {
             let sandbox_type = metadata::read_type(&sandbox_name);
             let result = match provider::create_provider(&sandbox_type) {
+                Ok(prov) if force => push::apply_force_push(
+                    &*prov,
+                    &sandbox_name,
+                    &info,
+                    |msg| { let _ = log_tx.send(msg.to_string()); },
+                ),
                 Ok(prov) => push::apply_push(
                     &*prov,
                     &sandbox_name,
@@ -1133,6 +1147,7 @@ fn render_dashboard(f: &mut Frame, app: &mut App) {
             Span::styled("  r=recreate", Style::default().fg(Color::Yellow)),
             Span::styled("  p=pull", Style::default().fg(Color::Cyan)),
             Span::styled("  P=push", Style::default().fg(Color::Green)),
+            Span::styled("  fp=force-push", Style::default().fg(Color::Red)),
             Span::styled("  R=refresh", Style::default().fg(Color::DarkGray)),
             Span::styled("  q=quit", Style::default().fg(Color::DarkGray)),
             Span::styled("  esc=cancel", Style::default().fg(Color::DarkGray)),
@@ -1680,11 +1695,13 @@ fn render_push(f: &mut Frame, app: &App) {
         PushPhase::Conflict(_) => "CONFLICT",
         PushPhase::Done => "Done",
     };
+    let push_label = if app.push_force { "Push [FORCE]" } else { "Push" };
     let title_text = if app.push_phase == PushPhase::Done {
-        format!(" Push: {}", app.push_sandbox)
+        format!(" {}: {}", push_label, app.push_sandbox)
     } else {
         format!(
-            " Push: {}  [{}/{}] {}",
+            " {}: {}  [{}/{}] {}",
+            push_label,
             app.push_sandbox,
             idx + 1,
             total,
@@ -1732,15 +1749,32 @@ fn render_push(f: &mut Frame, app: &App) {
 
         PushPhase::Review => {
             if let Some(info) = &app.push_current_info {
-                let body_chunks = Layout::default()
-                    .direction(Direction::Vertical)
-                    .constraints([
-                        Constraint::Percentage(50),
-                        Constraint::Percentage(50),
-                    ])
-                    .split(chunks[1]);
+                let show_dirty_panel = app.push_force && !info.dirty_lines.is_empty();
+                let body_chunks = if show_dirty_panel {
+                    Layout::default()
+                        .direction(Direction::Vertical)
+                        .constraints([
+                            Constraint::Percentage(34),
+                            Constraint::Percentage(33),
+                            Constraint::Percentage(33),
+                        ])
+                        .split(chunks[1])
+                } else {
+                    Layout::default()
+                        .direction(Direction::Vertical)
+                        .constraints([
+                            Constraint::Percentage(50),
+                            Constraint::Percentage(50),
+                        ])
+                        .split(chunks[1])
+                };
 
                 // Commits panel — host commits coming into sandbox
+                let commits_title = if app.push_force {
+                    " Host commits (sandbox will be force-reset to host) "
+                } else {
+                    " Commits to push into sandbox "
+                };
                 let commit_items: Vec<Line> = info
                     .commits
                     .iter()
@@ -1759,7 +1793,7 @@ fn render_push(f: &mut Frame, app: &App) {
                         Block::default()
                             .borders(Borders::ALL)
                             .border_style(Style::default().fg(Color::DarkGray))
-                            .title(" Commits to push into sandbox "),
+                            .title(commits_title),
                     )
                     .wrap(Wrap { trim: false });
                 f.render_widget(commits_widget, body_chunks[0]);
@@ -1788,6 +1822,29 @@ fn render_push(f: &mut Frame, app: &App) {
                     )
                     .wrap(Wrap { trim: false });
                 f.render_widget(diff_widget, body_chunks[1]);
+
+                // Dirty-changes warning panel (force mode only)
+                if show_dirty_panel {
+                    let dirty_items: Vec<Line> = info
+                        .dirty_lines
+                        .iter()
+                        .map(|l| {
+                            Line::from(Span::styled(
+                                format!(" {}", l),
+                                Style::default().fg(Color::Red),
+                            ))
+                        })
+                        .collect();
+                    let dirty_widget = Paragraph::new(dirty_items)
+                        .block(
+                            Block::default()
+                                .borders(Borders::ALL)
+                                .border_style(Style::default().fg(Color::Red))
+                                .title(" \u{26a0} Uncommitted sandbox changes — will be DISCARDED "),
+                        )
+                        .wrap(Wrap { trim: false });
+                    f.render_widget(dirty_widget, body_chunks[2]);
+                }
             }
         }
 
@@ -1825,10 +1882,17 @@ fn render_push(f: &mut Frame, app: &App) {
         PushPhase::Loading => Paragraph::new(Line::from(vec![
             Span::styled(" Please wait...  Esc cancel", Style::default().fg(Color::DarkGray)),
         ])),
-        PushPhase::Review => Paragraph::new(Line::from(vec![
-            Span::styled(" u push & rebase", Style::default().fg(Color::Green)),
-            Span::styled("  s/Esc skip", Style::default().fg(Color::DarkGray)),
-        ])),
+        PushPhase::Review => Paragraph::new(if app.push_force {
+            Line::from(vec![
+                Span::styled(" f FORCE replace (discards sandbox changes)", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)),
+                Span::styled("  s/Esc skip", Style::default().fg(Color::DarkGray)),
+            ])
+        } else {
+            Line::from(vec![
+                Span::styled(" u push & rebase", Style::default().fg(Color::Green)),
+                Span::styled("  s/Esc skip", Style::default().fg(Color::DarkGray)),
+            ])
+        }),
         PushPhase::Applying => Paragraph::new(Line::from(vec![
             Span::styled(" Applying... please wait", Style::default().fg(Color::Yellow)),
         ])),
@@ -1852,7 +1916,8 @@ fn handle_push_key(app: &mut App, key: KeyCode) {
             }
         }
         PushPhase::Review => match key {
-            KeyCode::Char('u') => app.start_push_apply(),
+            KeyCode::Char('u') if !app.push_force => app.start_push_apply(),
+            KeyCode::Char('f') if app.push_force => app.start_push_apply(),
             KeyCode::Char('s') | KeyCode::Esc => {
                 // Skip this project
                 app.push_current_info = None;
@@ -2058,7 +2123,13 @@ fn dispatch_command(app: &mut App, cmd: &str) -> Option<String> {
         "P" => {
             if let Some(sb) = app.selected_sandbox() {
                 let name = sb.name.clone();
-                app.open_push_screen(&name);
+                app.open_push_screen(&name, false);
+            }
+        }
+        "fp" => {
+            if let Some(sb) = app.selected_sandbox() {
+                let name = sb.name.clone();
+                app.open_push_screen(&name, true);
             }
         }
         "R" => {

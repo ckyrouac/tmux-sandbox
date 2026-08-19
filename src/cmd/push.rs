@@ -8,12 +8,13 @@ use crate::sandbox::{metadata, provider, push};
 pub fn cmd_push(args: &[String]) -> anyhow::Result<()> {
     let name = args.first().map(|s| s.as_str()).unwrap_or("");
     if name.is_empty() {
-        bail!("usage: tmux-sandbox push <name> [--project <project>]...");
+        bail!("usage: tmux-sandbox push <name> [--project <project>]... [--force]");
     }
     validate_name(name)?;
 
-    // Parse --project flags
+    // Parse --project and --force flags
     let mut filter_projects: Vec<String> = Vec::new();
+    let mut force = false;
     let mut i = 1;
     while i < args.len() {
         if args[i] == "--project" {
@@ -22,6 +23,8 @@ pub fn cmd_push(args: &[String]) -> anyhow::Result<()> {
                 bail!("--project requires an argument");
             }
             filter_projects.push(args[i].clone());
+        } else if args[i] == "--force" {
+            force = true;
         } else {
             bail!("unknown argument: {}", args[i]);
         }
@@ -69,7 +72,7 @@ pub fn cmd_push(args: &[String]) -> anyhow::Result<()> {
 
     for project in &projects {
         // Phase 1: prepare
-        let info = match push::prepare_push(&*prov, name, project, |msg| println!("{}", msg)) {
+        let info = match push::prepare_push(&*prov, name, project, force, |msg| println!("{}", msg)) {
             Ok(Some(info)) => info,
             Ok(None) => continue,
             Err(e) => {
@@ -92,10 +95,24 @@ pub fn cmd_push(args: &[String]) -> anyhow::Result<()> {
             println!("  {}", line);
         }
         println!();
+        if force && !info.dirty_lines.is_empty() {
+            println!(
+                "⚠ Sandbox has {} uncommitted change(s) that will be DISCARDED:",
+                info.dirty_lines.len()
+            );
+            for dl in &info.dirty_lines {
+                println!("  {}", dl);
+            }
+            println!();
+        }
 
         // Prompt for action
         loop {
-            print!("(u)pload and rebase, (s)kip? ");
+            if force {
+                print!("(f)orce replace, (s)kip? ");
+            } else {
+                print!("(u)pload and rebase, (s)kip? ");
+            }
             io::stdout().flush()?;
 
             let stdin = io::stdin();
@@ -105,10 +122,24 @@ pub fn cmd_push(args: &[String]) -> anyhow::Result<()> {
             println!();
 
             match action_char {
-                'u' => {
+                'u' if !force => {
                     match push::apply_push(&*prov, name, &info, |msg| println!("{}", msg)) {
                         push::PushActionResult::Ok => {
                             println!("Pushed {} successfully.", project);
+                        }
+                        push::PushActionResult::Conflict(msg) => {
+                            println!("{}", msg);
+                        }
+                        push::PushActionResult::Error(e) => {
+                            eprintln!("Error: {}", e);
+                        }
+                    }
+                    break;
+                }
+                'f' if force => {
+                    match push::apply_force_push(&*prov, name, &info, |msg| println!("{}", msg)) {
+                        push::PushActionResult::Ok => {
+                            println!("Force-pushed {} successfully.", project);
                         }
                         push::PushActionResult::Conflict(msg) => {
                             println!("{}", msg);
