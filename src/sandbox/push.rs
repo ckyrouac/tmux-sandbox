@@ -160,8 +160,25 @@ pub fn apply_push(
     let bundle_str = bundle_path.to_string_lossy().to_string();
 
     // Step 1: create git bundle on host
+    //
+    // `git bundle create` requires the *included* (positive) endpoint of the
+    // revision range to be a proper ref (branch/tag/HEAD) — a bare commit
+    // SHA1 is not accepted and results in "Refusing to create empty bundle."
+    // even when the range is non-empty. Use `HEAD` rather than
+    // `info.host_head` for the positive side; the excluded (negative) side
+    // may remain a raw SHA1.
+    match git_rev_parse(&host_str, "HEAD") {
+        Some(current_head) if current_head == info.host_head => {}
+        _ => {
+            return PushActionResult::Error(
+                "host repo HEAD changed since the diff was computed — re-run push to retry"
+                    .to_string(),
+            )
+        }
+    }
+
     log("Creating git bundle...");
-    let bundle_range = format!("{}..{}", info.sandbox_head, info.host_head);
+    let bundle_range = format!("{}..HEAD", info.sandbox_head);
     let bundle_result = Command::new("git")
         .args([
             "-C",
@@ -303,4 +320,214 @@ fn git_diff_stat(repo: &str, from: &str, to: &str) -> Option<Vec<String>> {
             .map(|l| l.to_string())
             .collect(),
     )
+}
+
+// ── Tests ─────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::sync::Mutex;
+
+    /// A `SandboxProvider` stand-in that runs commands against a plain local
+    /// directory instead of a real remote sandbox. Any occurrence of the
+    /// magic `/__SANDBOX__` or `/__TMP__` path prefixes in commands/uploads
+    /// is rewritten to point at real temp directories on disk, so the
+    /// existing push.rs code (which hardcodes the sandbox project path and
+    /// `/tmp/`) can be exercised end-to-end without touching the real
+    /// filesystem root.
+    struct LocalMockProvider {
+        // Real path standing in for the sandbox's project checkout.
+        project_dir: PathBuf,
+        // Real path standing in for the sandbox's /tmp.
+        tmp_dir: PathBuf,
+        last_cmd: Mutex<Vec<String>>,
+    }
+
+    impl LocalMockProvider {
+        fn rewrite(&self, cmd: &str) -> String {
+            // Replace the `/tmp/` placeholder *before* substituting the real
+            // sandbox project path — the project path itself typically lives
+            // under the real `/tmp`, so doing this in the other order would
+            // corrupt it via a second, unwanted substitution.
+            cmd.replace("/tmp/", &format!("{}/", self.tmp_dir.to_string_lossy()))
+                .replace("/__SANDBOX__", &self.project_dir.to_string_lossy())
+        }
+    }
+
+    impl SandboxProvider for LocalMockProvider {
+        fn provider_type(&self) -> &str {
+            "mock"
+        }
+        fn create(&self, _name: &str) -> anyhow::Result<u32> {
+            Ok(0)
+        }
+        fn delete(&self, _name: &str) {}
+        fn exists(&self, _name: &str) -> bool {
+            true
+        }
+        fn status(&self, _name: &str) -> &'static str {
+            "running"
+        }
+        fn is_reachable(&self, _name: &str) -> bool {
+            true
+        }
+        fn upload(&self, _name: &str, _src: &str, _dest: &str) -> bool {
+            true
+        }
+        fn upload_no_gitignore(&self, _name: &str, _src: &str, _dest: &str) -> bool {
+            true
+        }
+        fn upload_silent(&self, _name: &str, src: &str, dest: &str) {
+            let dest = self.rewrite(dest);
+            let dest_path = PathBuf::from(&dest);
+            let file_name = PathBuf::from(src)
+                .file_name()
+                .map(|f| f.to_owned())
+                .unwrap_or_default();
+            let _ = fs::create_dir_all(&dest_path);
+            let _ = fs::copy(src, dest_path.join(file_name));
+        }
+        fn download(&self, _name: &str, _sandbox_path: &str, _dest: &str) -> bool {
+            true
+        }
+        fn run_cmd(&self, name: &str, cmd: &str) -> bool {
+            self.run_cmd_output(name, cmd).is_some()
+        }
+        fn run_cmd_silent(&self, name: &str, cmd: &str) {
+            let _ = self.run_cmd_output(name, cmd);
+        }
+        fn run_cmd_output(&self, _name: &str, cmd: &str) -> Option<String> {
+            let real_cmd = self.rewrite(cmd);
+            self.last_cmd.lock().unwrap().push(real_cmd.clone());
+            let o = Command::new("sh").arg("-c").arg(&real_cmd).output().ok()?;
+            if !o.status.success() {
+                return None;
+            }
+            Some(String::from_utf8_lossy(&o.stdout).trim().to_string())
+        }
+        fn test_dir(&self, _name: &str, _path: &str) -> bool {
+            true
+        }
+        fn shell_cmd(&self, _name: &str) -> String {
+            String::new()
+        }
+    }
+
+    fn git(dir: &std::path::Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .expect("git command failed to run");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn init_repo(dir: &std::path::Path) {
+        fs::create_dir_all(dir).unwrap();
+        git(dir, &["init", "-q"]);
+        git(dir, &["config", "user.email", "test@example.com"]);
+        git(dir, &["config", "user.name", "Test"]);
+    }
+
+    /// Regression test for: `git bundle create` fails with "Refusing to
+    /// create empty bundle." when the *positive* end of the revision range
+    /// is a bare commit SHA1 instead of a ref (e.g. HEAD). `apply_push` used
+    /// to pass `info.host_head` (a raw SHA1) directly, which triggered this
+    /// failure even though there were real commits to push. This test drives
+    /// `apply_push` through a full prepare -> apply cycle against real local
+    /// git repos and asserts the push succeeds.
+    #[test]
+    fn apply_push_bundles_and_rebases_successfully() {
+        let host_tmp = tempfile::tempdir().unwrap();
+        let sandbox_tmp = tempfile::tempdir().unwrap();
+        let sandbox_side_tmp = tempfile::tempdir().unwrap();
+
+        let host_repo = host_tmp.path().join("proj");
+        let sandbox_repo = sandbox_tmp.path().join("proj");
+
+        // Set up a shared history, then diverge: the "sandbox" repo is a
+        // clone at commit c1; the host repo gains additional commits c2, c3.
+        init_repo(&host_repo);
+        fs::write(host_repo.join("f.txt"), "one\n").unwrap();
+        git(&host_repo, &["add", "."]);
+        git(&host_repo, &["commit", "-q", "-m", "c1"]);
+
+        git(
+            host_tmp.path(),
+            &[
+                "clone",
+                "-q",
+                host_repo.to_str().unwrap(),
+                sandbox_repo.to_str().unwrap(),
+            ],
+        );
+
+        fs::write(host_repo.join("f.txt"), "two\n").unwrap();
+        git(&host_repo, &["commit", "-q", "-am", "c2"]);
+        fs::write(host_repo.join("f.txt"), "three\n").unwrap();
+        git(&host_repo, &["commit", "-q", "-am", "c3"]);
+
+        let sandbox_head = git(&sandbox_repo, &["rev-parse", "HEAD"]);
+        let host_head = git(&host_repo, &["rev-parse", "HEAD"]);
+        assert_ne!(sandbox_head, host_head);
+
+        let commits = git_log_oneline(
+            &host_repo.to_string_lossy(),
+            &format!("{}..{}", sandbox_head, host_head),
+        )
+        .unwrap();
+        assert_eq!(commits.len(), 2);
+
+        let info = ProjectPushInfo {
+            name: "proj".to_string(),
+            commits,
+            diff_stat: Vec::new(),
+            sandbox_head,
+            host_head,
+            host_path: host_repo.clone(),
+            sandbox_path: "/__SANDBOX__".to_string(),
+            bundle_name: "test-proj.bundle".to_string(),
+        };
+
+        let prov = LocalMockProvider {
+            project_dir: sandbox_repo.clone(),
+            tmp_dir: sandbox_side_tmp.path().to_path_buf(),
+            last_cmd: Mutex::new(Vec::new()),
+        };
+
+        let logs: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let result = apply_push(&prov, "testsandbox", &info, |msg| {
+            logs.lock().unwrap().push(msg.to_string())
+        });
+
+        let joined_logs = logs.lock().unwrap().join("\n");
+        let result_desc = match &result {
+            PushActionResult::Ok => "Ok".to_string(),
+            PushActionResult::Conflict(m) => format!("Conflict({})", m),
+            PushActionResult::Error(m) => format!("Error({})", m),
+        };
+        assert!(
+            matches!(result, PushActionResult::Ok),
+            "expected push to succeed, got {}. Logs:\n{}",
+            result_desc,
+            joined_logs
+        );
+
+        // Verify the sandbox repo actually advanced to the host's HEAD.
+        let sandbox_head_after = git(&sandbox_repo, &["rev-parse", "HEAD"]);
+        let host_head_final = git(&host_repo, &["rev-parse", "HEAD"]);
+        assert_eq!(sandbox_head_after, host_head_final);
+
+        // The bundle should have been cleaned up from the "sandbox" tmp dir.
+        assert!(!sandbox_side_tmp.path().join("test-proj.bundle").exists());
+    }
 }
